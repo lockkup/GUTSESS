@@ -1,9 +1,16 @@
+
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import styles from "./PlanItemModal.module.css";
 
-/** หัวข้อหลักของรายงานตามแผน (ข้อ 2–6) */
-export type PlanItemSectionNo = "2" | "3" | "4" | "5" | "6";
+/** หัวข้อหลักของรายงานตามแผน (ข้อ 2–7) */
+export type PlanItemSectionNo =
+  | "2"
+  | "3"
+  | "4"
+  | "5"
+  | "6"
+  | "7";
 
 export type PlanItemModalProps = {
   /** ควบคุมการเปิด/ปิดจาก RecorPlan.tsx */
@@ -29,6 +36,7 @@ export type PlanItemModalProps = {
 
 /**
  * Modal สำหรับเพิ่ม/แก้ไขรายการในหัวข้อหลักของ RecorPlan
+ * - รองรับหัวข้อ 2–7
  * - ไม่มีข้อมูลตัวอย่างหรือรายการ Hardcode
  * - หน้าหลักเป็นผู้โหลด initialValue และจัดการ API / ฐานข้อมูล
  * - การใส่รูปภาพและรายละเอียดกำลังพลอยู่ใน PlanDetailModal แยกต่างหาก
@@ -48,9 +56,11 @@ export default function PlanItemModal({
   const [value, setValue] = useState(initialValue ?? "");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+
   const titleId = useId();
   const descriptionId = useId();
   const errorId = useId();
@@ -60,10 +70,12 @@ export default function PlanItemModal({
 
     setValue(initialValue ?? "");
     setError("");
+
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+
     textAreaRef.current?.focus();
 
     return () => {
@@ -82,7 +94,10 @@ export default function PlanItemModal({
     }
 
     document.addEventListener("keydown", handleEscape);
-    return () => document.removeEventListener("keydown", handleEscape);
+
+    return () => {
+      document.removeEventListener("keydown", handleEscape);
+    };
   }, [open, disabled, saving, onClose]);
 
   if (!open) return null;
@@ -96,6 +111,7 @@ export default function PlanItemModal({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
     if (busy) return;
 
     if (!cleanedValue) {
@@ -106,6 +122,7 @@ export default function PlanItemModal({
 
     setSaving(true);
     setError("");
+
     try {
       await onSave(cleanedValue);
       onClose();
@@ -123,9 +140,11 @@ export default function PlanItemModal({
   function handleDialogKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Tab") return;
 
-    const focusableElements = dialogRef.current?.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    );
+    const focusableElements =
+      dialogRef.current?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+
     if (!focusableElements?.length) return;
 
     const first = focusableElements[0];
@@ -134,7 +153,10 @@ export default function PlanItemModal({
     if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (
+      !event.shiftKey &&
+      document.activeElement === last
+    ) {
       event.preventDefault();
       first.focus();
     }
@@ -145,7 +167,9 @@ export default function PlanItemModal({
       className={styles.backdrop}
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget) {
+          close();
+        }
       }}
     >
       <div
@@ -157,10 +181,15 @@ export default function PlanItemModal({
         aria-describedby={descriptionId}
         onKeyDown={handleDialogKeyDown}
       >
-        <div className={styles.header}>
+        <div
+          className={`${styles.header} ${
+            sectionNo === "6" ? styles.yellowHeader : ""
+          }`}
+        >
           <h2 className={styles.title} id={titleId}>
             {editing ? "แก้ไขข้อมูล" : "เพิ่มข้อมูล"} ข้อ {sectionNo}
           </h2>
+
           <button
             className={styles.closeButton}
             type="button"
@@ -172,15 +201,22 @@ export default function PlanItemModal({
           </button>
         </div>
 
-        <form className={styles.form} onSubmit={(event) => void handleSubmit(event)}>
+        <form
+          className={styles.form}
+          onSubmit={(event) => void handleSubmit(event)}
+        >
           <p className={styles.description} id={descriptionId}>
             {sectionTitle}
             {itemNumber ? ` — รายการ ${itemNumber}` : ""}
           </p>
 
-          <label className={styles.label} htmlFor={`${titleId}-detail`}>
+          <label
+            className={styles.label}
+            htmlFor={`${titleId}-detail`}
+          >
             รายละเอียด <span aria-hidden="true">*</span>
           </label>
+
           <textarea
             ref={textAreaRef}
             id={`${titleId}-detail`}
@@ -198,12 +234,17 @@ export default function PlanItemModal({
               if (error) setError("");
             }}
           />
+
           <div className={styles.charCount} aria-live="off">
             {value.length}/{maxLength} ตัวอักษร
           </div>
 
           {error && (
-            <p className={styles.error} role="alert" id={errorId}>
+            <p
+              className={styles.error}
+              role="alert"
+              id={errorId}
+            >
               {error}
             </p>
           )}
@@ -217,6 +258,7 @@ export default function PlanItemModal({
             >
               ยกเลิก
             </button>
+
             <button
               className={styles.saveButton}
               type="submit"

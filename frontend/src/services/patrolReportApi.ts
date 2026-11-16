@@ -23,6 +23,11 @@ export type PatrolNotificationLevel =
 export type PatrolReportRow = {
   id: number;
 
+  // รหัสอ้างอิงรายงานจริงสำหรับเปิดแก้ไขรายงานตามแผน (ห้ามใช้ row.id แทน)
+  timeRecordId: number | null;
+  workReportId: number | null;
+  documentNo: string | null;
+
   contractCode: string;
   siteName: string;
   status: PatrolStatus;
@@ -188,6 +193,14 @@ export type PatrolReportFilterOptions = {
 
 type PatrolReportApiRow = {
   id?: number | string | null;
+
+  // รองรับทั้ง camelCase และ snake_case จาก Backend
+  timeRecordId?: number | string | null;
+  time_record_id?: number | string | null;
+  workReportId?: number | string | null;
+  work_report_id?: number | string | null;
+  documentNo?: string | null;
+  document_no?: string | null;
 
   contractCode?: string | null;
   contract_code?: string | null;
@@ -565,6 +578,11 @@ function mapPatrolReportRow(
 
   return {
     id: toNumber(row.id, index + 1),
+
+    // หาก Backend ยังไม่ส่ง ID ให้เป็น null เพื่อป้องกันการเปิดผิดรายงาน
+    timeRecordId: toNumberOrNull(row.timeRecordId ?? row.time_record_id),
+    workReportId: toNumberOrNull(row.workReportId ?? row.work_report_id),
+    documentNo: toNullableText(row.documentNo ?? row.document_no),
 
     contractCode,
     siteName,

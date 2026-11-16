@@ -1,4 +1,3 @@
-# app/schemas/time_record_image.py
 
 from __future__ import annotations
 
@@ -19,6 +18,7 @@ TimeRecordImageType = Literal[
     "checkin",
     "checkout",
     "work_report",
+    "work_report_plan",
     "checkpoint_call",
 ]
 
@@ -54,17 +54,17 @@ class TimeRecordImageCreate(TimeRecordImageBase):
 
     Service เป็นผู้กำหนด created_by
 
-    รูป Time Record:
-    - checkin
-    - checkout
-    - work_report
+    - checkin, checkout:
+      ใช้ time_record_id
 
-    ใช้ time_record_id
+    - work_report:
+      ใช้ time_record_id และ work_report_item_id
 
-    รูปบันทึกการโทร:
-    - checkpoint_call
+    - work_report_plan:
+      ใช้ time_record_id และ work_report_personnel_id
 
-    ใช้ assignment_call_id
+    - checkpoint_call:
+      ใช้ assignment_call_id
     """
 
     time_record_id: int | None = Field(
@@ -73,6 +73,11 @@ class TimeRecordImageCreate(TimeRecordImageBase):
     )
 
     work_report_item_id: int | None = Field(
+        default=None,
+        gt=0,
+    )
+
+    work_report_personnel_id: int | None = Field(
         default=None,
         gt=0,
     )
@@ -91,10 +96,26 @@ class TimeRecordImageCreate(TimeRecordImageBase):
     @model_validator(mode="after")
     def validate_image_reference(
         self,
-    ) -> "TimeRecordImageCreate":
+    ) -> TimeRecordImageCreate:
+
+        # ======================================================
+        # ป้องกันการใช้ work_report_personnel_id
+        # กับรูปประเภทอื่นที่ไม่ใช่รายงานตามแผน
+        # ======================================================
+
+        if (
+            self.image_type != "work_report_plan"
+            and self.work_report_personnel_id is not None
+        ):
+            raise ValueError(
+                "work_report_personnel_id is only allowed "
+                "when image_type is 'work_report_plan'"
+            )
+
         # ======================================================
         # รูป Check-in / Check-out
         # ======================================================
+
         if self.image_type in {
             "checkin",
             "checkout",
@@ -118,8 +139,9 @@ class TimeRecordImageCreate(TimeRecordImageBase):
                 )
 
         # ======================================================
-        # รูป Work Report
+        # รูป Work Report (รายงานนอกแผน)
         # ======================================================
+
         elif self.image_type == "work_report":
             if self.time_record_id is None:
                 raise ValueError(
@@ -140,8 +162,60 @@ class TimeRecordImageCreate(TimeRecordImageBase):
                 )
 
         # ======================================================
+        # รูป Work Report Plan (รายงานตามแผน)
+        # ======================================================
+
+        elif self.image_type == "work_report_plan":
+            if self.time_record_id is None:
+                raise ValueError(
+                    "time_record_id is required "
+                    "when image_type is 'work_report_plan'"
+                )
+
+            if self.work_report_personnel_id is None:
+                raise ValueError(
+                    "work_report_personnel_id is required "
+                    "when image_type is 'work_report_plan'"
+                )
+
+            if self.work_report_item_id is not None:
+                raise ValueError(
+                    "work_report_item_id must be null "
+                    "when image_type is 'work_report_plan'"
+                )
+
+            if self.assignment_call_id is not None:
+                raise ValueError(
+                    "assignment_call_id must be null "
+                    "when image_type is 'work_report_plan'"
+                )
+
+            # image_scope_id ต้องตรงกับ ID กำลังพล
+            # เพื่อแยกรูปภาพของกำลังพลแต่ละรายการ
+
+            if (
+                self.image_scope_id
+                != self.work_report_personnel_id
+            ):
+                raise ValueError(
+                    "image_scope_id must equal "
+                    "work_report_personnel_id "
+                    "when image_type is 'work_report_plan'"
+                )
+
+            # รายงานตามแผนรองรับรูปภาพสูงสุด 5 รูป
+            # ต่อรายการกำลังพล
+
+            if self.sequence_no > 5:
+                raise ValueError(
+                    "work_report_plan supports "
+                    "a maximum of 5 images"
+                )
+
+        # ======================================================
         # รูปบันทึกการโทร
         # ======================================================
+
         elif self.image_type == "checkpoint_call":
             if self.assignment_call_id is None:
                 raise ValueError(
@@ -191,6 +265,8 @@ class TimeRecordImageResponse(TimeRecordImageBase):
     time_record_id: int | None
 
     work_report_item_id: int | None
+
+    work_report_personnel_id: int | None
 
     assignment_call_id: int | None
 

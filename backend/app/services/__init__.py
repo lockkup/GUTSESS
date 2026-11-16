@@ -1,5 +1,3 @@
-# backend/app/services/__init__.py
-
 from .app_setting import AppSettingService
 from .audit_logs import AuditLogService
 from .checkpoint_assignment import CheckpointAssignmentService
@@ -14,6 +12,7 @@ from .divisions import DivisionsService
 from .employees import EmployeesService
 from .face_profile import FaceProfileService
 from .face_profile_change import FaceProfileChangeService
+from .guards import GuardsService
 from .image_storage import ImageStorageError, ImageStorageService
 from .name_prefixs import NamePrefixService
 from .patrol_area import PatrolAreaService
@@ -41,6 +40,16 @@ from .work_report_purpose import WorkReportPurposeService
 from .work_report_purpose_selection import WorkReportPurposeSelectionService
 
 
+# ============================================================
+# Planned Work Report - New Services
+# ============================================================
+
+from .work_report_plan_item import WorkReportPlanItemService
+from .work_report_personnel import WorkReportPersonnelService
+from .work_report_site_access import WorkReportSiteAccessService
+from .work_report_planned_lookup import WorkReportPlannedLookupService
+
+
 __all__ = [
     "AppSettingService",
     "AuditLogService",
@@ -56,6 +65,7 @@ __all__ = [
     "EmployeesService",
     "FaceProfileService",
     "FaceProfileChangeService",
+    "GuardsService",
     "ImageStorageError",
     "ImageStorageService",
     "NamePrefixService",
@@ -78,4 +88,13 @@ __all__ = [
     "WorkReportItemTypeService",
     "WorkReportPurposeService",
     "WorkReportPurposeSelectionService",
+
+    # ========================================================
+    # Planned Work Report - New Services
+    # ========================================================
+
+    "WorkReportPlanItemService",
+    "WorkReportPersonnelService",
+    "WorkReportSiteAccessService",
+    "WorkReportPlannedLookupService",
 ]

@@ -2,27 +2,120 @@
   --plan-blue: #004a70;
   --plan-red: #c00000;
   --plan-border: #38454e;
+  /* Font sizes: ปรับตัวเลขที่นี่ได้โดยไม่ต้องค้นหาหลายจุด */
+  --plan-page-title-font-size: 17px;
+  --plan-unit-status-font-size: 14px;
+  --plan-guard-shift-legend-font-size: 13px;
+  --plan-guard-shift-choice-font-size: 13px;
+  --plan-guard-shift-edit-label-font-size: 13px;
+  --plan-guard-shift-edit-select-font-size: 13px;
+  --plan-section-title-font-size: 14px;
+  --plan-table-font-size: 13px;
+  --plan-error-font-size: 12px;
+  --plan-note-font-size: 13px;
+  --plan-note-counter-font-size: 12px;
+  --plan-add-button-font-size: 13px;
+  --plan-action-link-font-size: 13px;
+  --plan-footer-button-font-size: 17px;
+  --plan-status-font-size: 13px;
+  --plan-staffing-summary-font-size: 12px;
+  --plan-mobile-section-title-font-size: 13px;
+  --plan-mobile-table-font-size: 12px;
   color: #1a242c;
   min-width: 0;
   padding-bottom: 12px;
 }
+
 .pageTitle {
   margin: 12px 0 6px;
-  font-size: 17px;
+  font-size: var(--plan-page-title-font-size);
   font-weight: 700;
   color: #0c2940;
 }
+
 .unitStatus {
-  font-size: 14px;
+  font-size: var(--plan-unit-status-font-size);
   line-height: 1.65;
   margin-bottom: 10px;
 }
+
+/* ตัวเลือกผลัด รปภ. ที่ปฏิบัติงาน (ใต้ข้อมูลเส้นทาง) */
+.guardShiftFieldset {
+  min-width: 0;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+}
+
+.guardShiftLegend {
+  padding: 0;
+  margin-bottom: 5px;
+  color: #0c2940;
+  font-size: var(--plan-guard-shift-legend-font-size);
+  font-weight: 700;
+}
+
+/* Label for correcting the saved guard duty shift. */
+.guardShiftEditLabel {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--plan-guard-shift-edit-label-font-size);
+  font-weight: 500;
+}
+
+/* Dropdown สำหรับแก้ไขผลัดที่บันทึกผิด */
+.guardShiftEditSelect {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  border-radius: 8px;
+  border: 1px solid #b7c8d8;
+  background: #fff;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: var(--plan-guard-shift-edit-select-font-size);
+  color: #182d40;
+  box-sizing: border-box;
+}
+
+.guardShiftChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.guardShiftChoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--plan-guard-shift-choice-font-size);
+  cursor: pointer;
+}
+
+.guardShiftChoice input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--plan-blue);
+  cursor: pointer;
+}
+
+.guardShiftFieldset:disabled .guardShiftChoice,
+.guardShiftFieldset:disabled .guardShiftChoice input {
+  cursor: default;
+  opacity: .65;
+}
+
 .formCard {
   width: 100%;
   border: 1px solid var(--plan-border);
   background: #fff;
 }
-.section + .section { border-top: 1px solid var(--plan-border); }
+
+.section + .section {
+  border-top: 1px solid var(--plan-border);
+}
+
 .sectionHeader {
   appearance: none;
   width: 100%;
@@ -37,42 +130,140 @@
   padding: 8px 10px;
   text-align: left;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--plan-section-title-font-size);
   font-weight: 700;
   cursor: pointer;
 }
-.redHeader { background: var(--plan-red); }
-.yellowHeader { background: #ffc107; color: #202020; }
-.chevron { flex-shrink: 0; width: 19px; height: 19px; transition: transform .16s; }
-.chevronClosed { transform: rotate(-90deg); }
-.sectionBody { background: #fff; }
-.headcountTable, .detailTable {
+
+.redHeader {
+  background: var(--plan-red);
+}
+
+.yellowHeader {
+  background: #ffc107;
+  color: #202020;
+}
+
+.chevron {
+  flex-shrink: 0;
+  width: 19px;
+  height: 19px;
+  transition: transform .16s;
+}
+
+.chevronClosed {
+  transform: rotate(-90deg);
+}
+
+.sectionBody {
+  background: #fff;
+}
+
+.headcountTable,
+.detailTable {
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--plan-table-font-size);
 }
-.headcountTable th, .headcountTable td,
+
+.headcountTable th,
+.headcountTable td,
 .detailTable td {
   padding: 8px 5px;
   border: 1px solid var(--plan-border);
   overflow-wrap: anywhere;
   vertical-align: middle;
 }
-.headcountTable th { background: #ededed; }
-.headcountTable th:first-child { width: 15%; }
-.headcountTable th:nth-child(2) { width: 32%; }
-.headcountTable th:nth-child(3) { width: 15%; }
-.headcountTable th:nth-child(4) { width: 17%; }
-.headcountTable th:nth-child(5) { width: 21%; }
-.headcountTable td:not(:nth-child(2)) { text-align: center; }
-.headcountTable .absentHeader { background: var(--plan-red); color: #fff; }
+
+.headcountTable th {
+  background: #ededed;
+}
+
+/* ============================================================
+   Headcount Table - Current 5 Columns
+   ============================================================ */
+
+.headcountTable th:first-child {
+  width: 15%;
+}
+
+.headcountTable th:nth-child(2) {
+  width: 32%;
+}
+
+.headcountTable th:nth-child(3) {
+  width: 15%;
+}
+
+.headcountTable th:nth-child(4) {
+  width: 17%;
+}
+
+.headcountTable th:nth-child(5) {
+  width: 21%;
+}
+
+.headcountTable td:not(:nth-child(2)) {
+  text-align: center;
+}
+
+/* ============================================================
+   Headcount Management - Future Support
+
+   ปัจจุบัน:
+   ENABLE_HEADCOUNT_MANAGEMENT = false
+
+   เมื่อเปิดระบบจัดการรายการกำลังพลในอนาคต
+   และมีคอลัมน์ "จัดการ" เพิ่มเป็นคอลัมน์ที่ 6
+   ให้ปรับสัดส่วนตารางอัตโนมัติ
+
+   ไม่มีผลกับตาราง 5 คอลัมน์ปัจจุบัน
+   ============================================================ */
+
+.headcountTable:has(thead th:nth-child(6)) th:nth-child(1) {
+  width: 12%;
+}
+
+.headcountTable:has(thead th:nth-child(6)) th:nth-child(2) {
+  width: 28%;
+}
+
+.headcountTable:has(thead th:nth-child(6)) th:nth-child(3) {
+  width: 13%;
+}
+
+.headcountTable:has(thead th:nth-child(6)) th:nth-child(4) {
+  width: 13%;
+}
+
+.headcountTable:has(thead th:nth-child(6)) th:nth-child(5) {
+  width: 14%;
+}
+
+.headcountTable:has(thead th:nth-child(6)) th:nth-child(6) {
+  width: 20%;
+}
+
+.headcountTable:has(thead th:nth-child(6)) td:nth-child(6) {
+  text-align: center;
+}
+
+/* ============================================================
+   Headcount Input
+   ============================================================ */
+
+.headcountTable .absentHeader {
+  background: var(--plan-red);
+  color: #fff;
+}
+
 .headcountInput {
   display: block;
   width: 100%;
   min-width: 0;
-  margin: 0;
   padding: 0;
+  margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -82,17 +273,87 @@
   text-align: center;
   outline: none;
 }
-.headcountInput::placeholder { color: inherit; opacity: 1; }
+
+.headcountInput::placeholder {
+  color: inherit;
+  opacity: 1;
+}
+
 .headcountInput:focus-visible {
   box-shadow: inset 0 -2px #00557e;
 }
-.headcountInput[aria-invalid="true"] { color: #c00000; }
-.headcountInput:disabled { cursor: default; }
-.headcountError { margin: 0; padding: 6px 8px; color: #c00000; font-size: 12px; }
 
-.absentValue { color: #cf1717; font-weight: 700; }
-.note { padding: 8px; font-size: 13px; }
-.note strong { color: #c31919; }
+.headcountInput[aria-invalid="true"] {
+  color: #c00000;
+}
+
+.headcountInput:disabled {
+  cursor: default;
+}
+
+.headcountError {
+  margin: 0;
+  padding: 6px 8px;
+  color: #c00000;
+  font-size: var(--plan-error-font-size);
+}
+
+.absentValue {
+  color: #cf1717;
+  font-weight: 700;
+}
+
+/* ============================================================
+   Notes
+   ============================================================ */
+
+.note {
+  padding: 8px;
+  font-size: var(--plan-note-font-size);
+}
+
+.note strong {
+  color: #c31919;
+}
+
+.headcountNoteLabel {
+  color: #dc2626;
+}
+
+.noteHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.noteCounter {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: var(--plan-note-counter-font-size);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.noteInput {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 8px 10px;
+  background-color: #fff;
+  color: #c00000;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  font: inherit;
+  resize: vertical;
+}
+
+/* ============================================================
+   Add Row Button
+   ============================================================ */
+
 .addRow {
   width: 100%;
   min-height: 38px;
@@ -101,25 +362,62 @@
   background: #f8fafc;
   color: #1550cf;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--plan-add-button-font-size);
   font-weight: 700;
   cursor: pointer;
 }
-.addRow:hover { background: #edf4ff; }
-.rowNumber { width: 47px; text-align: center; white-space: nowrap; }
-.actionCell { width: 48px; padding-left: 2px !important; padding-right: 2px !important; text-align: center; }
-.siteLink, .editLink, .deleteLink {
+
+.addRow:hover {
+  background: #edf4ff;
+}
+
+/* ============================================================
+   Detail Table
+   ============================================================ */
+
+.rowNumber {
+  width: 47px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.actionCell {
+  width: 48px;
+  padding-left: 2px !important;
+  padding-right: 2px !important;
+  text-align: center;
+}
+
+.siteLink,
+.editLink,
+.deleteLink {
   padding: 4px 1px;
   border: 0;
   background: transparent;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--plan-action-link-font-size);
   text-decoration: underline;
   cursor: pointer;
 }
-.siteLink { color: #233844; text-align: left; text-decoration-style: dotted; }
-.editLink { color: #174fce; }
-.deleteLink { color: #c42020; }
+
+.siteLink {
+  color: #233844;
+  text-align: left;
+  text-decoration-style: dotted;
+}
+
+.editLink {
+  color: #174fce;
+}
+
+.deleteLink {
+  color: #c42020;
+}
+
+/* ============================================================
+   Footer Buttons
+   ============================================================ */
+
 .footer {
   position: sticky;
   bottom: 0;
@@ -128,38 +426,95 @@
   flex-direction: column;
   gap: 5px;
   padding: 12px 0 max(10px, env(safe-area-inset-bottom));
-  background: #f3f7fc;
+  background: transparent;
 }
-.primaryButton, .checkoutButton, .backButton {
+
+.primaryButton,
+.checkoutButton,
+.backButton {
   width: 100%;
   min-height: 44px;
-  border: 1px solid #fff;
+  border: 0;
   border-radius: 24px;
   color: #fff;
   font: inherit;
-  font-size: 17px;
+  font-size: var(--plan-footer-button-font-size);
   font-weight: 700;
   cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
 }
-.primaryButton { background: #00557e; }
-.checkoutButton { background: #d00000; }
-.backButton { background: #050505; }
-.primaryButton:disabled, .checkoutButton:disabled, .backButton:disabled { opacity: .65; cursor: wait; }
+
+.primaryButton {
+  background: #00557e;
+}
+
+.checkoutButton {
+  background: #d00000;
+}
+
+.backButton {
+  background: #050505;
+}
+
+.primaryButton:disabled,
+.checkoutButton:disabled {
+  background: #7b8490;
+  color: #ffffff;
+  opacity: 1;
+  filter: none;
+  cursor: not-allowed;
+}
+
+.backButton:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+
+/* ============================================================
+   Status Message
+   ============================================================ */
+
 .status {
   margin-top: 10px;
   padding: 9px 12px;
   border: 1px solid #b6cfe0;
   background: #f0f8ff;
-  font-size: 13px;
+  font-size: var(--plan-status-font-size);
   line-height: 1.6;
 }
+
+/* ============================================================
+   Mobile
+   ============================================================ */
+
 @media (max-width: 360px) {
-  .sectionHeader { font-size: 13px; }
-  .headcountTable, .detailTable { font-size: 12px; }
-  .headcountTable th, .headcountTable td, .detailTable td { padding: 6px 3px; }
-  .rowNumber { width: 39px; }
-  .actionCell { width: 42px; }
+  .sectionHeader {
+    font-size: var(--plan-mobile-section-title-font-size);
+  }
+
+  .headcountTable,
+  .detailTable {
+    font-size: var(--plan-mobile-table-font-size);
+  }
+
+  .headcountTable th,
+  .headcountTable td,
+  .detailTable td {
+    padding: 6px 3px;
+  }
+
+  .rowNumber {
+    width: 39px;
+  }
+
+  .actionCell {
+    width: 42px;
+  }
 }
+
+/* ============================================================
+   Site Details - Section 2
+   ============================================================ */
 
 /* หมายเหตุและภาพจุดรักษาการณ์ในตารางข้อ 2 */
 .staffingSummary {
@@ -167,11 +522,12 @@
   padding: 5px;
   border-radius: 4px;
   background: #f2f6fa;
-  font-size: 12px;
+  font-size: var(--plan-staffing-summary-font-size);
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
 .staffingThumbnail {
   display: block;
   width: 46px;
@@ -180,4 +536,84 @@
   border: 1px solid #c6d5e1;
   border-radius: 5px;
   object-fit: cover;
+}
+
+/* เพิ่มต่อท้ายไฟล์ RecorPlan.module.css เดิมเท่านั้น (ไม่ต้องแทนที่ทั้งไฟล์) */
+/* แสดงชื่อป้อมซ้าย และไอคอนสิทธิ์ชิดขวาของช่องชื่อป้อม (ข้อ 2) */
+.siteNameWithPermission {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.siteNameWithPermission .siteLink {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.sitePermissionIcon {
+  display: inline-flex;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  line-height: 1;
+}
+
+.sitePermissionIcon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.sitePermissionAllowed { color: #15803d; }
+.sitePermissionNoPhoto { color: #b45309; }
+
+/* รูปคนเดินสีดำในวงกลม/เส้นขีดทับสีแดง */
+.sitePermissionNoEntry {
+  position: relative;
+  box-sizing: border-box;
+  color: #111;
+}
+.sitePermissionNoEntry svg {
+  width: 12px;
+  height: 12px;
+}
+.sitePermissionNoEntry::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1.7px solid #d00000;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.sitePermissionNoEntry::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 1.5px;
+  width: 15px;
+  height: 1.7px;
+  border-radius: 2px;
+  background: #d00000;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+/* จุดรักษาการณ์ยังไม่ได้ระบุสิทธิ์เข้าพื้นที่หรือข้อมูลกำลังพล */
+.siteIncompleteNotice {
+  display: inline-block;
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #c00000;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: right;
+  white-space: nowrap;
 }

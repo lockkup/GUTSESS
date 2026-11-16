@@ -975,7 +975,8 @@ class CheckpointAssignmentService:
         schedule_rule_run_id: int,
         assignment_work_date: date,
         rule_run_context: dict[str, Any] | None,
-    ) -> tuple[int, date, date]:
+        shift_id: int | None = None,
+    ) -> tuple[int, date, date, int | None]:
         inspection_period = (
             CheckpointAssignmentService._get_cross_day_inspection_period(
                 assignment_work_date=assignment_work_date,
@@ -989,7 +990,13 @@ class CheckpointAssignmentService:
         else:
             period_start, period_end = inspection_period
 
-        return schedule_rule_run_id, period_start, period_end
+        # WEEKLY ตรวจกลางวัน/กลางคืนแยกกัน แม้ใช้ Rule Run เดียวกัน
+        # ส่วน inspection_mode อื่นคงกติกาการปิดรอบข้ามผลัดแบบเดิม
+        inspection_mode = str(
+            (rule_run_context or {}).get("inspection_mode") or ""
+        ).strip().upper()
+        period_shift_id = shift_id if inspection_mode == "WEEKLY" else None
+        return schedule_rule_run_id, period_start, period_end, period_shift_id
 
     @staticmethod
     def _is_cross_day_open_within_period(
@@ -1349,6 +1356,31 @@ class CheckpointAssignmentService:
             ),
             CheckpointAssignment.mark_flag.is_(False),
         ]
+
+        # เฉพาะ WEEKLY: การปิด/กำลังตรวจของผลัดหนึ่ง
+        # ต้องไม่บล็อกการจองหรือเริ่มงานของอีกผลัด
+        inspection_mode = str(
+            (rule_run_context or {}).get("inspection_mode") or ""
+        ).strip().upper()
+        if inspection_mode == "WEEKLY":
+            assignment_shift_id = db.scalar(
+                select(CheckpointScheduleItem.shift_id).where(
+                    CheckpointScheduleItem.schedule_item_id
+                    == checkpoint_assignment.schedule_item_id
+                )
+            )
+            if assignment_shift_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="ไม่พบข้อมูลผลัดของตารางงานสายตรวจ",
+                )
+            period_conditions.append(
+                CheckpointAssignment.schedule_item_id.in_(
+                    select(CheckpointScheduleItem.schedule_item_id).where(
+                        CheckpointScheduleItem.shift_id == assignment_shift_id
+                    )
+                )
+            )
 
         if excluded_assignment_ids:
             period_conditions.append(
@@ -2652,11 +2684,11 @@ class CheckpointAssignmentService:
             )
 
         open_assignment_ids_by_period: dict[
-            tuple[int, date, date],
+            tuple[int, date, date, int | None],
             set[int],
         ] = {}
-        completed_period_keys: set[tuple[int, date, date]] = set()
-        terminal_call_period_keys: set[tuple[int, date, date]] = set()
+        completed_period_keys: set[tuple[int, date, date, int | None]] = set()
+        terminal_call_period_keys: set[tuple[int, date, date, int | None]] = set()
 
         if rule_run_ids:
             rule_state_stmt = (
@@ -2668,6 +2700,7 @@ class CheckpointAssignmentService:
                         "assignment_id"
                     ),
                     CheckpointAssignment.work_date.label("work_date"),
+                    CheckpointScheduleItem.shift_id.label("shift_id"),
                     CheckpointAssignment.parent_assignment_id.label(
                         "parent_assignment_id"
                     ),
@@ -2679,6 +2712,11 @@ class CheckpointAssignmentService:
                     ),
                     CheckpointAssignment.started_at.label("started_at"),
                     CheckpointAssignment.completed_at.label("completed_at"),
+                )
+                .outerjoin(
+                    CheckpointScheduleItem,
+                    CheckpointAssignment.schedule_item_id
+                    == CheckpointScheduleItem.schedule_item_id,
                 )
                 .where(
                     CheckpointAssignment.schedule_rule_run_id.in_(rule_run_ids),
@@ -2776,6 +2814,7 @@ class CheckpointAssignmentService:
                             )
                         ),
                         rule_run_context=rule_run_contexts.get(run_id),
+                        shift_id=state_row["shift_id"],
                     )
                 )
 
@@ -2865,6 +2904,7 @@ class CheckpointAssignmentService:
                         rule_run_context=rule_run_contexts.get(
                             schedule_rule_run_id
                         ),
+                        shift_id=data["shift_id"],
                     )
                 )
                 open_assignment_ids = (

@@ -1,0 +1,119 @@
+
+/* RequiredGuardPhotoModal.module.css
+   Modal แจ้งเตือนเมื่อเลือกอนุญาตให้ถ่ายภาพ แต่ยังไม่มีรูป รปภ. ครบทุกคน
+*/
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.dialog {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  max-height: 85vh;
+  max-height: 85dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-radius: 12px;
+  background: #fff;
+  color: #16344d;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.24);
+  font-family: inherit;
+}
+
+.title {
+  margin: 0;
+  padding: 16px 20px;
+  background: #D32F2F;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.content {
+  padding: 18px 20px 8px;
+}
+
+.description {
+  margin: 0 0 12px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.issue {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.issueTitle {
+  display: block;
+  font-weight: 700;
+}
+
+.missing {
+  color: #b42318;
+  font-size: 14px;
+}
+
+.actions {
+  padding: 8px 20px 20px;
+}
+
+.confirmButton {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 16px;
+  border: 0;
+  border-radius: 24px;
+  background: #005581;
+  color: #fff;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  cursor: pointer;
+}
+
+.confirmButton:hover {
+  background: #004568;
+}
+
+.confirmButton:focus-visible {
+  outline: 3px solid #69b6e1;
+  outline-offset: 3px;
+}
+
+@media (max-width: 400px) {
+  .overlay {
+    padding: 12px;
+  }
+
+  .title {
+    padding: 14px 16px;
+    font-size: 17px;
+  }
+
+  .content {
+    padding: 16px 16px 6px;
+  }
+
+  .actions {
+    padding: 8px 16px 16px;
+  }
+}

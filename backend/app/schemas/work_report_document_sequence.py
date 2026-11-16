@@ -1,14 +1,22 @@
 
+from __future__ import annotations
 
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+WorkReportDocumentType = Literal[
+    "planned",
+    "unplanned",
+]
 
 
 _NON_NULLABLE_UPDATE_FIELDS = (
     "contract_code",
     "document_date",
+    "report_type",
     "last_sequence",
 )
 
@@ -27,6 +35,23 @@ class WorkReportDocumentSequenceBase(BaseModel):
 
     document_date: date
 
+    # ============================================================
+    # Report type
+    #
+    # planned   = รายงานตามแผน
+    # unplanned = รายงานนอกแผน
+    #
+    # Default unplanned preserves the existing report flow.
+    # ============================================================
+
+    report_type: WorkReportDocumentType = Field(
+        default="unplanned",
+        description=(
+            "Document sequence report type: "
+            "planned or unplanned"
+        ),
+    )
+
     last_sequence: int = Field(
         default=0,
         ge=0,
@@ -34,11 +59,19 @@ class WorkReportDocumentSequenceBase(BaseModel):
     )
 
 
+# ============================================================
+# Create
+# ============================================================
+
 class WorkReportDocumentSequenceCreate(
     WorkReportDocumentSequenceBase
 ):
     pass
 
+
+# ============================================================
+# Update
+# ============================================================
 
 class WorkReportDocumentSequenceUpdate(BaseModel):
     model_config = ConfigDict(
@@ -53,6 +86,10 @@ class WorkReportDocumentSequenceUpdate(BaseModel):
     )
 
     document_date: date | None = None
+
+    report_type: WorkReportDocumentType | None = Field(
+        default=None,
+    )
 
     last_sequence: int | None = Field(
         default=None,
@@ -82,6 +119,10 @@ class WorkReportDocumentSequenceUpdate(BaseModel):
 
         return data
 
+
+# ============================================================
+# Response
+# ============================================================
 
 class WorkReportDocumentSequenceResponse(
     WorkReportDocumentSequenceBase

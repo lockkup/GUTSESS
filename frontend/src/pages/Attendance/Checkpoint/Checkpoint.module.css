@@ -259,7 +259,7 @@
 }
 
 .tableCard {
-  border-radius: 22px;
+  border-radius: 0;
   border: 2px solid rgba(2, 75, 118, 0.18);
   background: rgba(255, 255, 255, 0.78);
   box-shadow: 0 14px 26px rgba(0, 0, 0, 0.1);
@@ -269,7 +269,7 @@
 .tableWrap {
   width: 100%;
   overflow: hidden;
-  border-radius: 20px;
+  border-radius: 0;
 }
 
 .headRow,

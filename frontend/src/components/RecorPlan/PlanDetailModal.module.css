@@ -94,6 +94,15 @@
   overflow-wrap: anywhere;
 }
 
+/* ข้อ 3–6: ชื่อหัวข้อแสดงใต้แถบสี โดยไม่แสดงกล่องรายการ 3.2 */
+.noteDescription {
+  margin: 0 0 6px;
+  color: #192e3e;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
 .itemNumber {
   margin-left: auto;
   color: #32556f;
@@ -129,6 +138,19 @@
 .input::placeholder, .textarea::placeholder { color: #738798; opacity: 1; }
 .input:focus, .textarea:focus { border-color: #00557e; box-shadow: 0 0 0 3px rgb(0 85 126 / 14%); }
 .charCount { margin-top: -7px; text-align: right; color: #607484; font-size: 12px; }
+
+/* ข้อมูลที่ดึงจาก ESS: แสดงอย่างเดียว ไม่ให้พิมพ์แก้ไข */
+.input[readonly] {
+  background: #f2f5f8;
+  border-color: #c4d1dc;
+  color: #34485a;
+  cursor: default;
+  opacity: 1;
+}
+.input[readonly]:focus {
+  border-color: #c4d1dc;
+  box-shadow: none;
+}
 
 .photoSection {
   display: flex;
@@ -232,7 +254,7 @@
   .title { font-size: 16px; }
   .actions { margin-top: auto; }
 
-  /* การแต่งกาย: แสดง Modal พอดีฟอร์ม ไม่ใช่เต็มหน้าจอ */
+  /* การแต่งกาย และรายงานข้อ 3–6: แสดง Modal กึ่งกลาง ไม่เต็มหน้าจอ */
   .compactBackdrop {
     align-items: center;
     padding: max(12px, env(safe-area-inset-top)) 12px
@@ -263,3 +285,131 @@
   .photoActions, .actions { gap: 7px; }
   .cancelButton, .saveButton { font-size: 15px; }
 }
+
+/* ข้อ 3–6: Modal กึ่งกลางจอ ขนาดพอดีฟอร์มตามภาพอ้างอิง */
+/* เปลี่ยนขนาดฟอนต์/ความกว้างได้จากตัวแปรใน .noteDialog */
+.noteBackdrop {
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) 12px
+    max(12px, env(safe-area-inset-bottom));
+}
+
+.noteDialog {
+  --note-modal-max-width: 440px;
+  --note-title-font: 17px;
+  --note-heading-font: 16px;
+  --note-label-font: 14px;
+  --note-input-font: 15px;
+  --note-counter-font: 12px;
+  --note-button-font: 16px;
+
+  width: min(100%, var(--note-modal-max-width));
+  height: auto;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  border: 1px solid #dce3e9;
+  border-radius: 12px;
+}
+
+.noteDialog .header {
+  min-height: 56px;
+  padding: 10px 12px;
+}
+
+.noteDialog .title {
+  font-size: var(--note-title-font);
+  line-height: 1.4;
+}
+
+.noteDialog .form {
+  gap: 9px;
+  padding: 14px 12px 12px;
+}
+
+.noteDialog .noteDescription {
+  margin: 0 0 4px;
+  color: #15232e;
+  font-size: var(--note-heading-font);
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.noteDialog .label {
+  font-size: var(--note-label-font);
+}
+
+.noteDialog .noteTextarea {
+  min-height: 80px;
+  max-height: 35dvh;
+  font-size: var(--note-input-font);
+  resize: vertical;
+}
+
+.noteDialog .charCount {
+  margin-top: -3px;
+  font-size: var(--note-counter-font);
+}
+
+.noteDialog .actions {
+  gap: 8px;
+  margin-top: 0;
+  padding-top: 2px;
+}
+
+.noteDialog .cancelButton,
+.noteDialog .saveButton {
+  min-height: 50px;
+  font-size: var(--note-button-font);
+}
+
+/* ฟอร์มกำลังพล: ค้นหารหัสพนักงานและช่องการแต่งกาย */
+.employeeSearchRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+.employeeSearchRow .input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.employeeSearchButton {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #00557e;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.employeeSearchButton:disabled { opacity: .6; cursor: not-allowed; }
+.employeeSearchButton:focus-visible { outline: 3px solid #ffbf47; outline-offset: 2px; }
+.employeeSearchMessage {
+  margin: -4px 0 0;
+  color: #435b6a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.appearanceIssueInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 70px;
+  border: 1px solid #9eb6c7;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff;
+  color: #172f40;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.appearanceIssueInput:focus-visible { outline: 2px solid #00557e; outline-offset: 2px; }
+.appearanceIssueInput:disabled { opacity: .6; cursor: not-allowed; }

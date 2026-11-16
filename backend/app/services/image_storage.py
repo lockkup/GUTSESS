@@ -1,3 +1,4 @@
+
 # app/services/image_storage.py
 
 from __future__ import annotations
@@ -8,6 +9,7 @@ import re
 from datetime import date
 from pathlib import Path
 from typing import Final
+from uuid import uuid4
 
 from app.core.config import settings
 from app.core.constants import DBConstants
@@ -29,6 +31,7 @@ class ImageStorageService:
     - checkin
     - checkout
     - work_report
+    - work_report_plan (via save_work_report_plan_image)
     - signature
     รูปบันทึกการโทร:
     - checkpoint_call
@@ -50,6 +53,10 @@ class ImageStorageService:
                         │   │   ├── 001.jpg
                         │   │   └── 002.jpg
                         │   └── ...
+                        ├── work_report_plan/
+                        │   └── work_report_personnel_id/
+                        │       ├── uuid.jpg
+                        │       └── uuid.png
                         └── signature/
                             └── 001.png
     โครงสร้างไฟล์ Record Call:
@@ -505,6 +512,93 @@ class ImageStorageService:
             ) from exc
         return cls._build_public_path(
             relative_file_path
+        )
+
+    # ============================================================
+    # Save - Planned Work Report Personnel
+
+    # ============================================================
+
+    @classmethod
+    def save_work_report_plan_image(
+        cls,
+        *,
+        image_base64: str,
+        work_date: date,
+        employee_code: str,
+        time_record_id: int,
+        work_report_personnel_id: int,
+    ) -> str:
+        """
+        บันทึกรูปกำลังพลของรายงานตามแผน โดยไม่กระทบ
+        save_time_record_image() ที่ใช้สำหรับรูปประเภทเดิม
+
+        เก็บภายใต้:
+        /uploads/time_record/YYYY/MM/employee_code/time_record_id/
+        work_report_plan/work_report_personnel_id/<uuid>.<extension>
+
+        ชื่อไฟล์ UUID ไม่ผูกกับ sequence_no เพราะการเรียงลำดับ
+        จัดการใน time_record_image และต้องไม่เขียนทับรูปเก่า
+
+        คืนค่า image_path สำหรับบันทึกในฐานข้อมูล
+        ไม่จัดการ transaction, record หรือการจำกัดจำนวนรูป
+        """
+        employee_code = cls._validate_employee_code(employee_code)
+        time_record_id = cls._validate_time_record_id(time_record_id)
+
+        if work_report_personnel_id <= 0:
+            raise ImageStorageError(
+                "work_report_personnel_id must be greater than 0"
+            )
+
+        image_bytes, extension = cls._decode_base64_image(image_base64)
+
+        relative_directory = (
+            cls._build_relative_directory(
+                work_date=work_date,
+                employee_code=employee_code,
+                time_record_id=time_record_id,
+                image_type="work_report_plan",
+            )
+            / str(work_report_personnel_id)
+        )
+        absolute_directory = cls.UPLOAD_ROOT / relative_directory
+
+        try:
+            absolute_directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ImageStorageError(
+                "Unable to create image directory"
+            ) from exc
+
+        # Exclusive create ('xb') ป้องกันการเขียนทับไฟล์เดิม
+        # รวมถึงกรณีเกิด UUID ซ้ำโดยไม่คาดคิด
+        try:
+            for _ in range(3):
+                filename = f"{uuid4().hex}{extension}"
+                relative_file_path = relative_directory / filename
+                absolute_file_path = cls.UPLOAD_ROOT / relative_file_path
+
+                try:
+                    with absolute_file_path.open("xb") as image_file:
+                        image_file.write(image_bytes)
+                    return cls._build_public_path(relative_file_path)
+                except FileExistsError:
+                    continue
+                except OSError:
+                    # ล้างไฟล์ที่อาจถูกสร้างแต่เขียนไม่ครบ
+                    try:
+                        absolute_file_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+        except OSError as exc:
+            raise ImageStorageError(
+                "Unable to save image file"
+            ) from exc
+
+        raise ImageStorageError(
+            "Unable to allocate unique image filename"
         )
 
     # ============================================================

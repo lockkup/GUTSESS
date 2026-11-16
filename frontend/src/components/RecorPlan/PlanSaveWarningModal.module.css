@@ -1,0 +1,86 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 11000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(0 23 38 / 62%);
+}
+
+.dialog {
+  width: min(100%, 360px);
+  padding: 28px 22px 22px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 24%);
+  color: #12344a;
+  text-align: center;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: #fff1dc;
+  color: #a65300;
+  font-size: 32px;
+  font-weight: 700;
+}
+
+/* Same red square exclamation icon as PlannedValidationModal.
+   Applied only to empty-report warnings; other warnings remain unchanged. */
+.emptyReportIcon {
+  width: 48px;
+  height: 48px;
+  border: 1px solid #f1b7b7;
+  border-radius: 12px;
+  background: #fff0f0;
+  color: #d71d1d;
+  font-size: 30px;
+}
+
+.title {
+  margin: 0;
+  color: #00496c;
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+.description {
+  margin: 8px 0 24px;
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.emptyReportDescription {
+  margin: 0 0 22px;
+  color: #1f2937;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.7;
+  white-space: pre-line;
+}
+
+.confirmButton {
+  width: 100%;
+  min-height: 46px;
+  border: 0;
+  border-radius: 24px;
+  background: #00577d;
+  color: #fff;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.confirmButton:focus-visible {
+  outline: 3px solid #69b9e5;
+  outline-offset: 3px;
+}

@@ -1,5 +1,3 @@
-# backend/app/models/__init__.py
-
 from .audit_logs import AuditLog
 from .checkpoint_assignment import CheckpointAssignment
 from .checkpoint_assignment_call import CheckpointAssignmentCall
@@ -14,6 +12,7 @@ from .employee_permissions import EmployeePermission
 from .employees import Employees
 from .face_profile import FaceProfile
 from .face_profile_change import FaceProfileChange
+from .guards import Guards
 from .name_prefixs import NamePrefix
 from .positions import Position
 from .report_export_job import ReportExportJob
@@ -33,8 +32,26 @@ from .work_report_document_sequence import WorkReportDocumentSequence
 from .work_report_detail import WorkReportDetail
 from .work_report_item import WorkReportItem
 from .work_report_item_type import WorkReportItemType
+
+# ============================================================
+# Planned Work Report - New Models
+# ============================================================
+
+from .work_report_plan_item import WorkReportPlanItem
+from .work_report_personnel import WorkReportPersonnel
+
+# ============================================================
+# Existing Work Report Models
+# ============================================================
+
 from .work_report_purpose import WorkReportPurpose
 from .work_report_purpose_selection import WorkReportPurposeSelection
+
+# ============================================================
+# Planned Work Report - Site Access
+# ============================================================
+
+from .work_report_site_access import WorkReportSiteAccess
 
 
 __all__ = [
@@ -52,6 +69,7 @@ __all__ = [
     "Employees",
     "FaceProfile",
     "FaceProfileChange",
+    "Guards",
     "NamePrefix",
     "Position",
     "ReportExportJob",
@@ -71,6 +89,9 @@ __all__ = [
     "WorkReportDetail",
     "WorkReportItem",
     "WorkReportItemType",
+    "WorkReportPlanItem",
+    "WorkReportPersonnel",
     "WorkReportPurpose",
     "WorkReportPurposeSelection",
+    "WorkReportSiteAccess",
 ]

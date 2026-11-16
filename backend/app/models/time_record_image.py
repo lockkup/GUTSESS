@@ -1,3 +1,4 @@
+
 # app/models/time_record_image.py
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     )
     from app.models.time_record import TimeRecord
     from app.models.work_report_item import WorkReportItem
+    from app.models.work_report_personnel import WorkReportPersonnel
 
 
 class TimeRecordImage(Base):
@@ -148,7 +150,7 @@ class TimeRecordImage(Base):
     )
 
     # ============================================================
-    # Work Report
+    # Work Report (รายงานนอกแผน)
     # ============================================================
 
     work_report_item_id: Mapped[int | None] = mapped_column(
@@ -156,6 +158,20 @@ class TimeRecordImage(Base):
         ForeignKey(
             "work_report_item.work_report_item_id",
             name="fk_time_record_image_work_report_item",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
+    )
+
+    # ============================================================
+    # Planned Work Report (รูปภาพกำลังพลของรายงานตามแผน)
+    # ============================================================
+
+    work_report_personnel_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "work_report_personnel.work_report_personnel_id",
+            name="fk_time_record_image_work_report_personnel",
             ondelete="CASCADE",
         ),
         nullable=True,
@@ -241,6 +257,14 @@ class TimeRecordImage(Base):
     ] = relationship(
         "WorkReportItem",
         back_populates="images",
+    )
+
+    # ไม่ใช้ back_populates เพราะ WorkReportPersonnel
+    # ยังไม่ได้ประกาศ relationship ฝั่ง images
+    work_report_personnel: Mapped[
+        "WorkReportPersonnel | None"
+    ] = relationship(
+        "WorkReportPersonnel",
     )
 
     assignment_call: Mapped[

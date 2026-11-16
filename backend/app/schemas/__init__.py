@@ -1,3 +1,4 @@
+
 from app.schemas.audit_logs import (
     AuditLogBase,
     AuditLogCreate,
@@ -65,6 +66,10 @@ from app.schemas.employees import (
     EmployeeResponse,
     EmployeesResponse,
     EmployeeUpdate,
+)
+from app.schemas.guards import (
+    GuardLookupResponse,
+    GuardsResponse,
 )
 from app.schemas.face_profile import (
     FaceProfileBase,
@@ -171,6 +176,7 @@ from app.schemas.time_record_image import (
 from app.schemas.work_report import (
     WorkReportBase,
     WorkReportCreate,
+    WorkReportPlannedCreate,
     WorkReportResponse,
     WorkReportUpdate,
 )
@@ -213,6 +219,35 @@ from app.schemas.work_report_purpose_selection import (
     WorkReportPurposeSelectionCreate,
     WorkReportPurposeSelectionResponse,
     WorkReportPurposeSelectionUpdate,
+)
+
+
+# ============================================================
+# Planned Work Report - New Schemas
+# ============================================================
+
+from app.schemas.work_report_plan_item import (
+    WorkReportPlanItemAction,
+    WorkReportPlanItemBase,
+    WorkReportPlanItemCreate,
+    WorkReportPlanItemResponse,
+    WorkReportPlanItemUpdate,
+)
+from app.schemas.work_report_personnel import (
+    WorkReportPersonnelAction,
+    WorkReportPersonnelBase,
+    WorkReportPersonnelCreate,
+    WorkReportPersonnelImagesSave,
+    WorkReportPersonnelResponse,
+    WorkReportPersonnelUpdate,
+)
+from app.schemas.work_report_site_access import (
+    WorkReportSiteAccessAction,
+    WorkReportSiteAccessBase,
+    WorkReportSiteAccessCreate,
+    WorkReportSiteAccessPermission,
+    WorkReportSiteAccessResponse,
+    WorkReportSiteAccessUpdate,
 )
 
 
@@ -282,6 +317,8 @@ __all__ = [
     "EmployeeUpdate",
     "EmployeeResponse",
     "EmployeesResponse",
+    "GuardLookupResponse",
+    "GuardsResponse",
     "FaceProfileBase",
     "FaceProfileCreate",
     "FaceProfileUpdate",
@@ -352,6 +389,7 @@ __all__ = [
     "TimeRecordImageResponse",
     "WorkReportBase",
     "WorkReportCreate",
+    "WorkReportPlannedCreate",
     "WorkReportUpdate",
     "WorkReportResponse",
     "WorkReportDocumentSequenceBase",
@@ -380,6 +418,29 @@ __all__ = [
     "WorkReportPurposeSelectionUpdate",
     "WorkReportPurposeSelectionAction",
     "WorkReportPurposeSelectionResponse",
+
+    # ============================================================
+    # Planned Work Report - New Schemas
+    # ============================================================
+
+    "WorkReportPlanItemAction",
+    "WorkReportPlanItemBase",
+    "WorkReportPlanItemCreate",
+    "WorkReportPlanItemResponse",
+    "WorkReportPlanItemUpdate",
+    "WorkReportPersonnelAction",
+    "WorkReportPersonnelBase",
+    "WorkReportPersonnelCreate",
+    "WorkReportPersonnelImagesSave",
+    "WorkReportPersonnelResponse",
+    "WorkReportPersonnelUpdate",
+    "WorkReportSiteAccessAction",
+    "WorkReportSiteAccessBase",
+    "WorkReportSiteAccessCreate",
+    "WorkReportSiteAccessPermission",
+    "WorkReportSiteAccessResponse",
+    "WorkReportSiteAccessUpdate",
+
     "EmployeeLogin",
     "EmployeeRegister",
     "AuthEmployeeResponse",

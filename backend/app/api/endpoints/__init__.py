@@ -14,6 +14,7 @@ from .checkpoint_schedule_item_change import (
 )
 from .divisions import router as divisions_router
 from .employees import router as employees_router
+from .guards import router as guards_router
 from .face_profile import router as face_profile_router
 from .face_profile_change import router as face_profile_change_router
 from .password import router as password_router
@@ -38,6 +39,23 @@ from .work_report_item_type import router as work_report_item_type_router
 from .work_report_purpose import router as work_report_purpose_router
 from .work_report_purpose_selection import (
     router as work_report_purpose_selection_router,
+)
+
+# ============================================================
+# Planned Work Report - New Routers
+# ============================================================
+
+from .work_report_plan_item import (
+    router as work_report_plan_item_router,
+)
+from .work_report_personnel import (
+    router as work_report_personnel_router,
+)
+from .work_report_site_access import (
+    router as work_report_site_access_router,
+)
+from .work_report_planned_lookup import (
+    router as work_report_planned_lookup_router,
 )
 
 
@@ -112,6 +130,12 @@ api_router.include_router(
     employees_router,
     prefix="/employees",
     tags=["employees"],
+)
+
+api_router.include_router(
+    guards_router,
+    prefix="/guards",
+    tags=["guards"],
 )
 
 api_router.include_router(
@@ -232,4 +256,32 @@ api_router.include_router(
     work_report_purpose_selection_router,
     prefix="/work-report-purpose-selections",
     tags=["work_report_purpose_selections"],
+)
+
+# ============================================================
+# Planned Work Report - New Endpoints
+# ============================================================
+
+api_router.include_router(
+    work_report_plan_item_router,
+    prefix="/work-report-plan-items",
+    tags=["work_report_plan_items"],
+)
+
+api_router.include_router(
+    work_report_personnel_router,
+    prefix="/work-report-personnel",
+    tags=["work_report_personnel"],
+)
+
+api_router.include_router(
+    work_report_site_access_router,
+    prefix="/work-report-site-access",
+    tags=["work_report_site_access"],
+)
+
+api_router.include_router(
+    work_report_planned_lookup_router,
+    prefix="/work-reports",
+    tags=["planned_work_report_lookup"],
 )

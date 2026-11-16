@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ClipboardList, Info, RefreshCcw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, ClipboardList, Info, RefreshCcw, Search } from "lucide-react";
 
 import Header from "@/layout/Header";
 import BackButton from "@/components/BackButton";
@@ -49,6 +49,8 @@ import {
   type CheckpointAssignmentCallImage,
 } from "@/services/checkpointAssignmentCallService";
 import { verifyCheckpointLocation } from "@/services/checkpointLocationService";
+import { workReportPlannedHistoryService } from "@/services/workReportPlannedHistory.service";
+import type { PlannedReportHistoryItem } from "@/types/workReportPlannedHistory";
 import api from "@/lib/api";
 
 import type {
@@ -139,6 +141,12 @@ type Props = {
 
   onBack: () => void;
   onGoCheckInOut: (payload: GoCheckInOutPayload) => void;
+
+  /** Open the exact saved planned report when pressing "ตรวจแล้ว" in the assignment table. */
+  onEditPlannedHistory?: (item: PlannedReportHistoryItem) => void;
+  /** Legacy App.tsx prop kept for compatibility; history section is no longer rendered. */
+  onCancelPlannedHistory?: (item: PlannedReportHistoryItem) => Promise<void>;
+
 };
 
 type RowStatus =
@@ -152,6 +160,8 @@ type RowStatus =
 type CheckRow = {
   assignmentId: number;
   unitName: string;
+  // เชื่อมปุ่ม "ตรวจแล้ว" กับ time_record ที่ Assignment นี้บันทึกไว้จริง
+  timeRecordId: number | null;
 
   // ผลัดตามแผน ใช้สำหรับอ้างอิงเท่านั้น
   scheduleShiftId: number | null;
@@ -210,6 +220,7 @@ type CheckRow = {
 };
 
 type CheckpointDailyRowWithExtra = CheckpointDailyRow & {
+  time_record_id?: number | null;
   latest_call_status?: number | string | null;
   call_status?: number | string | null;
 
@@ -750,6 +761,7 @@ const mapDailyRowsToCheckRows = (rows: CheckpointDailyRow[]): CheckRow[] => {
     return {
       assignmentId: item.assignment_id,
       unitName: item.unit_name,
+      timeRecordId: normalizePositiveId(row.time_record_id),
       scheduleShiftId: getRowScheduleShiftId(item),
       actionShiftId: getRowActionShiftId(item),
       plan: `${item.plan_day} วัน`,
@@ -1030,8 +1042,14 @@ export default function Checkpoint({
   onPatrolAreaChange,
   onBack,
   onGoCheckInOut,
+  onEditPlannedHistory,
 }: Props) {
   const [checkRows, setCheckRows] = useState<CheckRow[]>([]);
+
+  // เฉพาะการแสดงผลตาราง: ไม่เปลี่ยนข้อมูลสถานะหรือการทำงานของปุ่มตรวจ
+  const [isTableExpanded, setIsTableExpanded] = useState(true);
+  const [openingCompletedAssignmentId, setOpeningCompletedAssignmentId] = useState<number | null>(null);
+
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [setting, setSetting] = useState<AttendanceLocationSetting | null>(
@@ -1358,6 +1376,64 @@ export default function Checkpoint({
     selectedShift,
     selectedWorkDateText,
   ]);
+
+  /**
+   * "ตรวจแล้ว" เปิดรายงานตามแผนของ Assignment ที่กดเท่านั้น
+   * ไม่ใช้ชื่อหน่วยงานหรือรายการแรกจากประวัติจับคู่ เพราะอาจมีหลายรอบตรวจ
+   * ไม่สร้าง Check-in/Check-out และไม่ผ่าน GPS สำหรับการแก้ไขรายงานเดิม
+   */
+  const handleOpenCompletedPlannedReport = async (row: CheckRow): Promise<void> => {
+    if (row.status !== "done" || !onEditPlannedHistory || openingCompletedAssignmentId !== null) {
+      return;
+    }
+    if (row.timeRecordId === null) {
+      alert("ไม่พบ time_record_id ของรายการตรวจแล้ว กรุณาตรวจข้อมูล Assignment ที่ Backend ส่งกลับมา");
+      return;
+    }
+
+    setOpeningCompletedAssignmentId(row.assignmentId);
+    try {
+      const record = await api.get<{
+        time_record_id: number;
+        employee_code: string;
+        work_date: string;
+        checkin: string | null;
+        checkout: string | null;
+      }>(`/time-records/${row.timeRecordId}`);
+
+      if (record.time_record_id !== row.timeRecordId || record.employee_code !== empCode.trim()) {
+        throw new Error("รายการตรวจแล้วไม่ตรงกับข้อมูลลงเวลาของพนักงานที่เข้าสู่ระบบ");
+      }
+      if (!record.checkin || !record.checkout) {
+        throw new Error("รายการนี้ยังไม่มีข้อมูล Check-in และ Check-out ครบถ้วน");
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(record.work_date)) {
+        throw new Error("วันที่ปฏิบัติงานของรายการตรวจแล้วไม่ถูกต้อง");
+      }
+
+      // ค้นจากวันทำงานจริงของ time_record ไม่ใช่วันที่กรองประวัติบนหน้าจอ
+      const reports = await workReportPlannedHistoryService.getHistory({
+        employee_code: empCode.trim(),
+        work_date: record.work_date,
+      });
+      const matches = reports.filter((item) => item.timeRecordId === row.timeRecordId);
+      if (matches.length !== 1) {
+        throw new Error("ไม่พบรายงานตามแผนที่ตรงกับรายการตรวจแล้วนี้ กรุณาตรวจสอบรายงานและ time_record_id");
+      }
+      const report = matches[0];
+      if (report.status !== "completed") {
+        throw new Error("รายงานนี้ยังไม่อยู่ในสถานะตรวจแล้ว หรือถูกยกเลิกไปแล้ว");
+      }
+
+      // App.tsx จะตรวจ report ID และสิทธิ์อีกครั้งก่อนเปิด RecorPlan
+      onEditPlannedHistory(report);
+    } catch (error) {
+      logDevError("[Checkpoint] OPEN COMPLETED PLANNED REPORT ERROR", error);
+      alert(error instanceof Error ? error.message : "ไม่สามารถเปิดรายงานตามแผนที่ตรวจแล้วได้");
+    } finally {
+      setOpeningCompletedAssignmentId(null);
+    }
+  };
 
   const fetchLatestLocationSetting =
     useCallback(async (): Promise<AttendanceLocationSetting | null> => {
@@ -2890,8 +2966,43 @@ export default function Checkpoint({
               </div>
             )}
 
-            <div className={styles.tableCard}>
-              <div className={styles.tableWrap}>
+            {/* หัวข้อและตารางอยู่ภายในกรอบเดียวกัน ไม่มีช่องว่างคั่น */}
+            <div className={styles.tableCard} style={{ overflow: "hidden" }}>
+              <button
+              type="button"
+              aria-expanded={isTableExpanded}
+              aria-controls="checkpoint-assignment-table"
+              onClick={() => setIsTableExpanded((current) => !current)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                width: "100%",
+                minHeight: 41,
+                margin: 0,
+                padding: "8px 10px",
+                border: 0,
+                borderBottom: isTableExpanded ? "1px solid #ffffff" : 0,
+                background: "#173f7a",
+                color: "#ffffff",
+                textAlign: "left",
+                font: "inherit",
+                fontSize: 14,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              <span>1. ตารางงานสายตรวจประจำวัน</span>
+              {isTableExpanded ? (
+                <ChevronDown size={19} strokeWidth={2.5} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={19} strokeWidth={2.5} aria-hidden="true" />
+              )}
+            </button>
+
+              <div id="checkpoint-assignment-table" hidden={!isTableExpanded}>
+                <div className={styles.tableWrap} style={{ borderRadius: 0 }}>
                 <div className={styles.headRow}>
                   <div className={`${styles.cell} ${styles.headCell}`}>
                     หน่วยงาน
@@ -2955,6 +3066,7 @@ export default function Checkpoint({
                   orderedCheckRows.map((row) => {
                     const isPending = row.status === "pending";
                     const isProgress = row.status === "progress";
+                    const isCompletedReport = row.status === "done";
                     const normalizedEmpCode = empCode.trim();
 
                     const isTakeoverPending =
@@ -3002,14 +3114,15 @@ export default function Checkpoint({
                       ? selectedShiftMismatchMessage
                       : undefined;
 
-                    const isActionDisabled =
-                      !canGoCheckInOutByStatus ||
-                      !isSelectedCurrentShift ||
-                      !row.canAction ||
-                      settingLoading ||
-                      isCheckingLocation ||
-                      isSavingCall ||
-                      isReservationActionLoading;
+                    const isActionDisabled = isCompletedReport
+                      ? !onEditPlannedHistory || openingCompletedAssignmentId !== null || isLoading
+                      : !canGoCheckInOutByStatus ||
+                        !isSelectedCurrentShift ||
+                        !row.canAction ||
+                        settingLoading ||
+                        isCheckingLocation ||
+                        isSavingCall ||
+                        isReservationActionLoading;
 
                     /**
                      * ปุ่มบันทึกการโทรต้องกดซ้ำได้ แม้เคยบันทึกแล้ว
@@ -3074,14 +3187,18 @@ export default function Checkpoint({
                             type="button"
                             className={`${styles.statusButton} ${statusClass}`}
                             onClick={
-                              canGoCheckInOut
-                                ? () => void handleGoCheckInOut(row)
-                                : undefined
+                              isCompletedReport
+                                ? () => void handleOpenCompletedPlannedReport(row)
+                                : canGoCheckInOut
+                                  ? () => void handleGoCheckInOut(row)
+                                  : undefined
                             }
                             disabled={isActionDisabled}
                             title={
-                              isTakeoverPending
-                                ? `ผู้ตรวจแทน ${row.takeoverBy ?? "-"}`
+                              isCompletedReport
+                                ? "เปิดบันทึกรายงานตามแผนที่ตรวจแล้วเพื่อแก้ไข"
+                                : isTakeoverPending
+                                  ? `ผู้ตรวจแทน ${row.takeoverBy ?? "-"}`
                                 : isReservedByCurrentEmployee
                                   ? "ท่านจองหน่วยงานนี้แล้ว"
                                   : isReservedByOtherEmployee
@@ -3089,8 +3206,10 @@ export default function Checkpoint({
                                     : disabledReason
                             }
                             aria-label={
-                              isTakeoverPending
-                                ? `${statusText[row.status]} โดยผู้ตรวจ ${row.takeoverBy ?? "-"} หน่วยงาน ${row.unitName}`
+                              isCompletedReport
+                                ? `เปิดบันทึกรายงานตามแผนที่ตรวจแล้ว หน่วยงาน ${row.unitName}`
+                                : isTakeoverPending
+                                  ? `${statusText[row.status]} โดยผู้ตรวจ ${row.takeoverBy ?? "-"} หน่วยงาน ${row.unitName}`
                                 : isReservedByCurrentEmployee
                                   ? `ท่านจองแล้ว ${statusText[row.status]} หน่วยงาน ${row.unitName}`
                                   : isReservedByOtherEmployee
@@ -3126,6 +3245,7 @@ export default function Checkpoint({
                       </div>
                     );
                   })}
+                </div>
               </div>
             </div>
 

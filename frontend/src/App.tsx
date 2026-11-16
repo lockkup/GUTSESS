@@ -13,6 +13,14 @@ import FaceVerify from "./pages/Attendance/FaceVerify";
 import AttendanceFaceVerify from "./pages/Attendance/CheckInOut/AttendanceFaceVerify";
 import WorkRecordReport from "./pages/Attendance/WorkRecordReport";
 import RecorPlan from "./pages/Attendance/RecorPlan/RecorPlan";
+import type {
+  GuardDutyShift,
+  OnPlanReportDraft,
+  PersistedSiteDraft,
+  PlanReportLoadResult,
+  PreparePlannedReportParams,
+  PlannedReportPrepared,
+} from "./pages/Attendance/RecorPlan/RecorPlan";
 import Shifts from "./pages/Shifts";
 import FaceProfiles from "./pages/FaceProfiles";
 import PatrolAreaInfoPage from "./pages/PatrolAreaInfo";
@@ -20,9 +28,16 @@ import PatrolAreaInfoModal, {
   type PatrolAreaInfoModalLocation,
 } from "./components/PatrolAreaInfoModal";
 import OutOfAreaModal from "./components/OutOfAreaModal";
+import LoadingModal from "./components/LoadingModal";
 import { useStore, type AuthEmployee } from "./store/store";
 import { timeRecordService } from "./services/timeRecord.service";
 import { workReportService } from "./services/workReport.service";
+import type { PlannedWorkReportDraftPatch } from "./services/workReport.service";
+import { workReportPlannedLookupService } from "./services/workReportPlannedLookup.service";
+import { getAttendanceLocationSetting } from "./services/appSetting.service";
+import { verifyCheckpointLocation } from "./services/checkpointLocationService";
+import { getDailyCheckpointAssignments } from "./services/checkpointAssignmentService";
+import type { PlannedReportHistoryItem } from "./types/workReportPlannedHistory";
 import { faceVerifyService } from "./services/faceVerify.service";
 import { api } from "./lib/api";
 import type {
@@ -81,6 +96,9 @@ type SelectedCheckpoint = {
   shiftId: number;
   workDate?: string | null;
 };
+type PlannedWorkReportHeader = Awaited<
+  ReturnType<typeof workReportService.getPlannedWorkReportByTimeRecordId>
+>;
 type GoCheckInOutPayload = {
   assignmentId: number;
   unitName: string;
@@ -419,6 +437,332 @@ function getCurrentLocation(): Promise<PassedLocation> {
     );
   });
 }
+/**
+ * Mirrors the Checkpoint screen's GPS acquisition policy without changing it:
+ * - watchPosition, high accuracy, maximumAge: 0
+ * - return once the desired accuracy is reached
+ * - otherwise return the best fix at the watch-window/hard timeout
+ */
+function getBestPositionForPlannedCheckout(opts: {
+  desiredAccuracyM: number;
+  watchWindowMs: number;
+  hardTimeoutMs: number;
+}): Promise<GeolocationPosition> {
+  const { desiredAccuracyM, watchWindowMs, hardTimeoutMs } = opts;
+  return new Promise<GeolocationPosition>(async (resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("อุปกรณ์นี้ไม่รองรับ GPS"));
+      return;
+    }
+
+    try {
+      const permission = await navigator.permissions?.query?.({ name: "geolocation" });
+      if (permission?.state === "denied") {
+        reject(new Error("ไม่ได้รับอนุญาตให้เข้าถึงพิกัด GPS"));
+        return;
+      }
+    } catch (error) {
+      // Same behavior as Checkpoint: a permissions-query failure is not a
+      // location failure; watchPosition will report the real GPS outcome.
+      console.error("[PlannedCheckout] GPS permission query error", error);
+    }
+
+    let best: GeolocationPosition | null = null;
+    let done = false;
+    let watchId: number | null = null;
+    let windowTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (ok: boolean, value: GeolocationPosition | unknown) => {
+      if (done) return;
+      done = true;
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      if (windowTimer !== null) clearTimeout(windowTimer);
+      if (hardTimer !== null) clearTimeout(hardTimer);
+      if (ok) resolve(value as GeolocationPosition);
+      else reject(value);
+    };
+
+    hardTimer = setTimeout(() => {
+      if (best) finish(true, best);
+      else finish(false, new Error("หมดเวลารอพิกัด GPS กรุณาลองใหม่"));
+    }, hardTimeoutMs);
+
+    windowTimer = setTimeout(() => {
+      if (best) finish(true, best);
+    }, watchWindowMs);
+
+    const onPosition = (position: GeolocationPosition) => {
+      const accuracy = Number.isFinite(position.coords.accuracy)
+        ? position.coords.accuracy
+        : Number.POSITIVE_INFINITY;
+      const bestAccuracy = best && Number.isFinite(best.coords.accuracy)
+        ? best.coords.accuracy
+        : Number.POSITIVE_INFINITY;
+      if (!best || accuracy < bestAccuracy) best = position;
+      if (accuracy <= desiredAccuracyM) finish(true, position);
+    };
+
+    const onError = (error: GeolocationPositionError) => {
+      if (best) finish(true, best);
+      else finish(false, error);
+    };
+
+    try {
+      watchId = navigator.geolocation.watchPosition(onPosition, onError, {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: hardTimeoutMs,
+      });
+    } catch (error) {
+      finish(false, error);
+    }
+  });
+}
+
+/**
+ * Check the selected assignment's actual SiteLocation using the SAME
+ * backend verification endpoint and radius/grace policy as Checkpoint.
+ * No report data or time_record is changed unless this verification passes.
+ */
+async function verifyPlannedCheckoutLocation(
+  assignmentId: number,
+  unitName: string,
+): Promise<PassedLocation> {
+  if (!Number.isSafeInteger(assignmentId) || assignmentId <= 0 || !unitName.trim()) {
+    throw new Error("ไม่พบหน่วยงานที่เลือกจากตารางงานสายตรวจสำหรับออกงาน");
+  }
+
+  const setting = await getAttendanceLocationSetting();
+  const geo = setting?.geo;
+  if (
+    !geo ||
+    !Number.isFinite(geo.desiredAccuracyM) || geo.desiredAccuracyM <= 0 ||
+    !Number.isFinite(geo.watchWindowMs) || geo.watchWindowMs <= 0 ||
+    !Number.isFinite(geo.hardTimeoutMs) || geo.hardTimeoutMs <= 0 ||
+    !Number.isFinite(geo.maxAccuracyM) || geo.maxAccuracyM <= 0
+  ) {
+    throw new Error("ยังไม่พบค่าตั้งค่าการตรวจสอบพิกัด GPS กรุณาลองใหม่อีกครั้ง");
+  }
+
+  // Do not reuse selectedCheckpoint.passedLocation from Check-in.
+  const position = await getBestPositionForPlannedCheckout({
+    desiredAccuracyM: geo.desiredAccuracyM,
+    watchWindowMs: geo.watchWindowMs,
+    hardTimeoutMs: geo.hardTimeoutMs,
+  });
+  const latitude = position.coords.latitude;
+  const longitude = position.coords.longitude;
+  const accuracy = position.coords.accuracy;
+  if (
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+    !Number.isFinite(accuracy) || accuracy < 0
+  ) {
+    throw new Error("พิกัด GPS ไม่ถูกต้อง กรุณาตรวจสอบตำแหน่งใหม่");
+  }
+  if (accuracy > geo.maxAccuracyM) {
+    throw new Error(
+      `สัญญาณ GPS ยังไม่ดี ค่าความคลาดเคลื่อนประมาณ ${Math.round(accuracy)} เมตร ` +
+      "กรุณาไปที่โล่งหรือเปิด Wi-Fi แล้วตรวจสอบตำแหน่งอีกครั้ง",
+    );
+  }
+
+  const roundedAccuracy = Math.round(accuracy);
+  const result = await verifyCheckpointLocation({
+    assignment_id: assignmentId,
+    unit_name: unitName,
+    latitude,
+    longitude,
+    accuracy: roundedAccuracy,
+  });
+  if (!result || typeof result.allowed !== "boolean") {
+    throw new Error("Backend ส่งผลการตรวจสอบพื้นที่ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง");
+  }
+  if (!result.allowed) {
+    const distance = Number.isFinite(result.distance_meter)
+      ? ` ระยะห่างประมาณ ${Math.round(result.distance_meter as number)} เมตรจากจุดตรวจที่เลือก`
+      : "";
+    const message = result.message || "คุณอยู่นอกพื้นที่ที่กำหนด";
+    throw new Error(distance && !message.includes("ระยะห่าง") ? message + distance : message);
+  }
+
+  return { latitude, longitude, accuracy: roundedAccuracy };
+}
+
+/** IndexedDB เฉพาะแบบร่างรายป้อม ไม่ใช่ข้อมูลรายงานหลักใน Server. */
+const PLANNED_STAGE_DB = "gutsess-planned-site-stage";
+const PLANNED_STAGE_STORE = "site-stages";
+
+type LocalPlannedStage = PersistedSiteDraft & { key: string };
+
+function plannedStageKey(timeRecordId: number, employeeCode: string, shift: GuardDutyShift): string {
+  const employee = employeeCode.trim();
+  if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0 || !employee ||
+      (shift !== "day" && shift !== "night")) {
+    throw new Error("ข้อมูลพนักงาน รายการเข้าตรวจ หรือผลัดสำหรับแบบร่างไม่ถูกต้อง");
+  }
+  return `planned:${timeRecordId}:${employee}:${shift}`;
+}
+
+function openPlannedStageDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === "undefined") {
+    return Promise.reject(new Error("เบราว์เซอร์นี้ไม่รองรับ IndexedDB กรุณาใช้เบราว์เซอร์ที่รองรับ"));
+  }
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(PLANNED_STAGE_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(PLANNED_STAGE_STORE)) {
+        db.createObjectStore(PLANNED_STAGE_STORE, { keyPath: "key" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("เปิดที่เก็บแบบร่างในเครื่องไม่สำเร็จ"));
+    request.onblocked = () => reject(new Error("IndexedDB ถูกใช้งานอยู่ กรุณาปิดแท็บเดิมแล้วลองอีกครั้ง"));
+  });
+}
+
+async function readPlannedStage(key: string): Promise<PersistedSiteDraft | null> {
+  const db = await openPlannedStageDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(PLANNED_STAGE_STORE, "readonly");
+      const request = tx.objectStore(PLANNED_STAGE_STORE).get(key);
+      let record: LocalPlannedStage | undefined;
+      request.onsuccess = () => { record = request.result as LocalPlannedStage | undefined; };
+      tx.oncomplete = () => resolve(record
+        ? { draft: record.draft, stagedSiteIds: record.stagedSiteIds, revision: record.revision }
+        : null);
+      tx.onerror = () => reject(tx.error ?? new Error("อ่านแบบร่างในเครื่องไม่สำเร็จ"));
+      tx.onabort = () => reject(tx.error ?? new Error("อ่านแบบร่างในเครื่องถูกยกเลิก"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** เปลี่ยนเฉพาะจุดที่กดบันทึก; ไม่คัดลอกรูปใหม่ของจุดอื่นที่ยังไม่กดบันทึก. */
+function mergeSiteIntoLocalStage(
+  existing: OnPlanReportDraft | null,
+  incoming: OnPlanReportDraft,
+  siteId: string,
+): OnPlanReportDraft {
+  const selected = incoming.sections["2"].find((site) => site.id === siteId);
+  if (!selected) throw new Error("ไม่พบจุดรักษาการณ์ที่กำลังบันทึกแบบร่าง");
+  // ครั้งแรกใช้โครงสร้างหัวข้อ 1-2 เป็นฐาน แต่ไม่เก็บภาพใหม่ของป้อมอื่น.
+  if (!existing) {
+    const omitOtherNewPhoto = (value?: string | null): string | null =>
+      value?.startsWith("data:image/") ? null : (value ?? null);
+    return {
+      ...incoming,
+      sections: {
+        ...incoming.sections,
+        "2": incoming.sections["2"].map((row) => row.id === siteId
+          ? row : { ...row, imageDataUrl: omitOtherNewPhoto(row.imageDataUrl) }),
+      },
+      siteDetails: Object.fromEntries(Object.entries(incoming.siteDetails).map(([id, details]) => [
+        id,
+        id === siteId ? details : {
+          ...details,
+          appearance: details.appearance.map((row) => ({
+            ...row, imageDataUrl: omitOtherNewPhoto(row.imageDataUrl),
+          })),
+          staffing: details.staffing.map((row) => ({
+            ...row, imageDataUrl: omitOtherNewPhoto(row.imageDataUrl),
+          })),
+        },
+      ])),
+    };
+  }
+  if (existing.guardDutyShift !== incoming.guardDutyShift) {
+    throw new Error("ผลัดของแบบร่างในเครื่องไม่ตรงกับรายงานที่กำลังบันทึก");
+  }
+  const sites = [...existing.sections["2"]];
+  const oldIndex = sites.findIndex((row) => row.id === siteId);
+  if (oldIndex >= 0) {
+    sites[oldIndex] = selected;
+  } else {
+    const position = incoming.sections["2"].findIndex((row) => row.id === siteId);
+    const before = new Set(incoming.sections["2"].slice(0, position).map((row) => row.id));
+    sites.splice(sites.filter((row) => before.has(row.id)).length, 0, selected);
+  }
+  const siteDetails = { ...existing.siteDetails };
+  if (incoming.siteDetails[siteId]) siteDetails[siteId] = incoming.siteDetails[siteId];
+  else delete siteDetails[siteId];
+  const siteAccessPermissions = { ...(existing.siteAccessPermissions ?? {}) };
+  const permission = incoming.siteAccessPermissions?.[siteId];
+  if (permission) siteAccessPermissions[siteId] = permission;
+  else delete siteAccessPermissions[siteId];
+  return {
+    ...existing,
+    sections: { ...existing.sections, "2": sites },
+    siteDetails,
+    siteAccessPermissions,
+  };
+}
+
+/** Atomic read-modify-write protects stages from other open tabs overwriting them. */
+async function writePlannedStage(
+  key: string,
+  draft: OnPlanReportDraft,
+  siteId: string,
+  expectedRevision: number,
+): Promise<PersistedSiteDraft> {
+  const db = await openPlannedStageDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(PLANNED_STAGE_STORE, "readwrite");
+      const store = tx.objectStore(PLANNED_STAGE_STORE);
+      const request = store.get(key);
+      let next: LocalPlannedStage | null = null;
+      let specificError: Error | null = null;
+      request.onsuccess = () => {
+        const current = request.result as LocalPlannedStage | undefined;
+        if ((current?.revision ?? 0) !== expectedRevision) {
+          specificError = new Error("แบบร่างถูกแก้ไขจากอีกแท็บ กรุณาเปิดรายงานใหม่ก่อนบันทึก");
+          tx.abort();
+          return;
+        }
+        try {
+          next = {
+            key,
+            revision: expectedRevision + 1,
+            stagedSiteIds: Array.from(new Set([...(current?.stagedSiteIds ?? []), siteId])),
+            draft: mergeSiteIntoLocalStage(current?.draft ?? null, draft, siteId),
+          };
+          store.put(next);
+        } catch (error) {
+          specificError = error instanceof Error ? error : new Error("เตรียมแบบร่างไม่สำเร็จ");
+          tx.abort();
+        }
+      };
+      tx.oncomplete = () => next
+        ? resolve({ draft: next.draft, stagedSiteIds: next.stagedSiteIds, revision: next.revision })
+        : reject(new Error("ไม่พบแบบร่างที่บันทึก"));
+      tx.onerror = () => reject(specificError ?? tx.error ?? new Error("บันทึกแบบร่างในเครื่องไม่สำเร็จ"));
+      tx.onabort = () => reject(specificError ?? tx.error ?? new Error("ไม่สามารถบันทึกแบบร่างใน IndexedDB ได้ อาจมีพื้นที่ไม่เพียงพอ"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function clearPlannedStage(key: string): Promise<void> {
+  const db = await openPlannedStageDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PLANNED_STAGE_STORE, "readwrite");
+      tx.objectStore(PLANNED_STAGE_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("ล้างแบบร่างในเครื่องไม่สำเร็จ"));
+      tx.onabort = () => reject(tx.error ?? new Error("ล้างแบบร่างในเครื่องถูกยกเลิก"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export default function App() {
   const authEmployee = useStore((s) => s.authEmployee);
   const initialAppAuth =
@@ -494,6 +838,8 @@ export default function App() {
   const [historyMapLocation, setHistoryMapLocation] =
     useState<PatrolAreaInfoModalLocation | null>(null);
   const [outOfAreaModalOpen, setOutOfAreaModalOpen] = useState(false);
+  const [isCheckingAttendanceLocation, setIsCheckingAttendanceLocation] = useState(false);
+  const [isCheckingPlannedCheckoutLocation, setIsCheckingPlannedCheckoutLocation] = useState(false);
   useEffect(() => {
     if (attendanceLocations.length > 0) {
       localStorage.setItem(
@@ -630,6 +976,9 @@ export default function App() {
   // ผูกเส้นทางไป RecorPlan เฉพาะ Check-in ของสายตรวจที่บันทึกสำเร็จแล้ว
   const [checkpointCheckedInRecordId, setCheckpointCheckedInRecordId] =
     useState<number | null>(null);
+  // เปิดรายงานตามแผนจากตารางประวัติ โดยไม่สร้าง Check-in หรือ Assignment ปลอม
+  const [selectedPlannedHistoryItem, setSelectedPlannedHistoryItem] =
+    useState<PlannedReportHistoryItem | null>(null);
   /**
    * จำเขต / เส้นทางที่ผู้ใช้เลือกในหน้า Checkpoint
    * หลัง Check-in / Check-out แล้วกลับมา ให้ยังคงพื้นที่เดิม
@@ -698,6 +1047,7 @@ export default function App() {
    * ห้ามล้างข้อมูลใน DB เพราะ time_record บันทึกเรียบร้อยแล้ว
    */
   function clearCheckpointFlowState() {
+    setSelectedPlannedHistoryItem(null);
     setCheckpointCheckedInRecordId(null);
     localStorage.removeItem(APP_CHECK_IN_OUT_MODE_KEY);
     setSelectedCheckpoint(null);
@@ -802,6 +1152,7 @@ export default function App() {
     clearCheckInOutTimeState();
     clearAttendanceLocationState();
     setSelectedCheckpoint(null);
+    setSelectedPlannedHistoryItem(null);
     setCheckpointAreaSelection(null);
     setPunchType("in");
     reset("home");
@@ -860,6 +1211,7 @@ export default function App() {
     clearCheckInOutTimeState();
     clearAttendanceLocationState();
     setSelectedCheckpoint(null);
+    setSelectedPlannedHistoryItem(null);
     setCheckpointAreaSelection(null);
     setPunchType("in");
     reset("login");
@@ -873,6 +1225,7 @@ export default function App() {
       return;
     }
     attendanceLocationSearchRef.current = true;
+    setIsCheckingAttendanceLocation(true);
     /**
      * กรณีกดเมนู "ลงเวลา เข้า-ออกงาน" จากหน้า Home
      * ตรวจ GPS และค้นหาหน่วยงานทั้งหมดที่พื้นที่ทับซ้อนกันก่อน
@@ -913,6 +1266,7 @@ export default function App() {
       );
     } finally {
       attendanceLocationSearchRef.current = false;
+      setIsCheckingAttendanceLocation(false);
     }
   }
   async function handleAttendanceLocationSelect(
@@ -1122,6 +1476,7 @@ export default function App() {
     }
   }
   async function goCheckpoint() {
+    setSelectedPlannedHistoryItem(null);
     setCheckpointCheckedInRecordId(null);
     localStorage.removeItem(APP_CHECK_IN_OUT_MODE_KEY);
     clearAttendanceLocationState();
@@ -1131,6 +1486,36 @@ export default function App() {
     setPunchType("in");
     push("checkpoint");
   }
+  /**
+   * สร้าง/คืนหัวรายงานตามแผนและเลขเอกสารเดิมก่อนเปิดฟอร์ม
+   * ไม่ส่งผลัดสายตรวจหรือผลัด รปภ. และไม่สร้าง time_record ซ้ำ
+   */
+  async function ensurePlannedReportHeader(
+    timeRecordId: number,
+  ): Promise<PlannedWorkReportHeader> {
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id สำหรับเตรียมรายงานตามแผน");
+    }
+    const report = await api.post<PlannedWorkReportHeader>(
+      `/work-reports/planned/time-record/${timeRecordId}/ensure`,
+      {},
+    );
+    if (
+      report.time_record_id !== timeRecordId ||
+      report.report_type !== "planned" ||
+      !Number.isSafeInteger(report.work_report_id) || report.work_report_id <= 0
+    ) {
+      throw new Error("หัวรายงานตามแผนไม่ตรงกับรายการ Check-in ปัจจุบัน");
+    }
+    if (report.report_status !== "active" || !report.is_active || report.mark_flag) {
+      throw new Error("รายงานตามแผนถูกยกเลิกหรือไม่พร้อมแก้ไข");
+    }
+    if (!report.document_no?.trim()) {
+      throw new Error("Backend ไม่คืนรหัสอ้างอิงเอกสารของรายงานตามแผน");
+    }
+    return report;
+  }
+
   async function goCheckInOut(payload: GoCheckInOutPayload) {
     /**
      * ตรวจ Check-in ที่ยังไม่ Check-out ของ Assignment นี้จาก Backend ก่อน
@@ -1179,6 +1564,13 @@ export default function App() {
       );
     }
 
+    // รองรับ Check-in ค้างที่สร้างก่อนเพิ่ม Planned ensure ด้วย
+    // ให้ Backend สร้าง/คืนหัวรายงานเดิมก่อนเปลี่ยนหน้า โดยไม่ลงเวลาใหม่
+    if (hasOpenCheckIn && openCheckpointRecord) {
+      await ensurePlannedReportHeader(openCheckpointRecord.time_record_id);
+    }
+
+    setSelectedPlannedHistoryItem(null);
     setCheckpointCheckedInRecordId(null);
     localStorage.setItem(APP_CHECK_IN_OUT_MODE_KEY, "checkpoint");
     clearAttendanceLocationState();
@@ -1670,7 +2062,7 @@ export default function App() {
     setPunchType("in");
     reset("home");
   }
-  function goToRecorPlanAfterCheckpointCheckIn(): boolean {
+  async function goToRecorPlanAfterCheckpointCheckIn(): Promise<boolean> {
     if (
       !selectedCheckpoint ||
       punchType !== "in" ||
@@ -1681,6 +2073,22 @@ export default function App() {
 
     // รอให้ FaceVerify ยืนยันการบันทึกสำเร็จแล้วผู้ใช้กดตกลง
     // เก็บ selectedCheckpoint ไว้ส่งชื่อหน่วยงานและพื้นที่ไปหน้า RecorPlan
+    try {
+      await ensurePlannedReportHeader(checkpointCheckedInRecordId);
+    } catch (error) {
+      console.error("[App] Planned ensure after successful Check-in error", {
+        timeRecordId: checkpointCheckedInRecordId,
+        error,
+      });
+      alert(
+        "บันทึกเวลาเข้างานสำเร็จแล้ว แต่เตรียมรหัสอ้างอิงรายงานไม่สำเร็จ: " +
+        (error instanceof Error ? error.message : "กรุณาลองเปิดรายการเดิมอีกครั้ง"),
+      );
+      // เก็บ Check-in ที่สำเร็จแล้วในระบบ ให้เปิดรายการเดิมเพื่อลอง ensure อีกครั้ง
+      backToCheckpointAfterPlanReport();
+      return true;
+    }
+    setSelectedPlannedHistoryItem(null);
     setStack((current) => {
       const checkpointIndex = current.lastIndexOf("checkpoint");
       return checkpointIndex >= 0
@@ -1690,9 +2098,460 @@ export default function App() {
     return true;
   }
 
+  /**
+   * เปิดรายงานตามแผนรายการเดิมจากประวัติ โดยไม่สร้าง time_record ใหม่
+   * และไม่สร้าง selectedCheckpoint ปลอม (assignment/shift/GPS)
+   * การตรวจสิทธิ์ขั้นสุดท้ายต้องบังคับใน Backend ด้วย
+   */
+  async function openPlannedReportFromHistory(
+    item: PlannedReportHistoryItem,
+    origin: "checkpoint" | "patrolReport" = "checkpoint",
+  ): Promise<void> {
+    // เมนูรายงาน: เปิดแก้ไขได้เฉพาะ completed / in_progress เท่านั้น
+    if (
+      origin === "patrolReport" &&
+      item.status !== "completed" &&
+      item.status !== "in_progress"
+    ) {
+      throw new Error("สถานะรายงานนี้ไม่อนุญาตให้แก้ไข");
+    }
+    if (item.status === "cancelled") {
+      throw new Error("ไม่สามารถแก้ไขรายงานที่ยกเลิกแล้ว");
+    }
+    if (
+      !Number.isSafeInteger(item.timeRecordId) || item.timeRecordId <= 0 ||
+      !Number.isSafeInteger(item.workReportId) || item.workReportId <= 0
+    ) {
+      throw new Error("รหัสรายงานในประวัติไม่ถูกต้อง");
+    }
+
+    // ตรวจรายงานต้นทางให้ตรงกับรายการที่ผู้ใช้กด ไม่ใช้ endpoint รายงานนอกแผน
+    const report = await api.get<{
+      work_report_id: number;
+      time_record_id: number;
+      report_type: string;
+      report_status: string;
+      is_active: boolean;
+      mark_flag: boolean;
+    }>(`/work-reports/planned/time-record/${item.timeRecordId}`);
+    if (
+      report.report_type !== "planned" ||
+      report.work_report_id !== item.workReportId ||
+      report.time_record_id !== item.timeRecordId
+    ) {
+      throw new Error("รายงานที่เลือกไม่ตรงกับข้อมูลประวัติ");
+    }
+    if (
+      report.report_status === "cancelled" ||
+      report.is_active === false ||
+      report.mark_flag === true
+    ) {
+      throw new Error("รายงานนี้ถูกยกเลิกหรือไม่ได้เปิดใช้งานแล้ว");
+    }
+
+    const record = await timeRecordService.getTimeRecordById(item.timeRecordId);
+    if (record.employee_code !== empCode) {
+      throw new Error("ไม่สามารถเปิดรายงานของพนักงานคนอื่นได้");
+    }
+    if (!record.checkin) {
+      throw new Error("ไม่พบเวลา Check-in ของรายงานที่เลือก");
+    }
+
+    setSelectedPlannedHistoryItem(item);
+    setCheckpointCheckedInRecordId(null);
+    setSelectedCheckpoint(null);
+    setStack((current) => {
+      if (origin === "patrolReport") {
+        const patrolReportIndex = current.lastIndexOf("patrolReport");
+        return patrolReportIndex >= 0
+          ? [...current.slice(0, patrolReportIndex + 1), "recorPlan"]
+          : ["patrolReport", "recorPlan"];
+      }
+
+      const checkpointIndex = current.lastIndexOf("checkpoint");
+      return checkpointIndex >= 0
+        ? [...current.slice(0, checkpointIndex + 1), "recorPlan"]
+        : ["checkpoint", "recorPlan"];
+    });
+  }
+
+  async function loadSavedPlannedGuardShift(): Promise<GuardDutyShift | null> {
+    const timeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId === null || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id สำหรับตรวจผลัด รปภ. ที่บันทึกไว้");
+    }
+    return workReportPlannedLookupService.getSavedShift(timeRecordId);
+  }
+
+  /**
+   * หากยังไม่มีรายงานที่บันทึก ให้ผู้ใช้เลือกผลัด รปภ. ก่อนโหลด A -> B -> C
+   * ห้ามใช้ selectedCheckpoint.shiftId เพราะเป็นผลัดสายตรวจ (time_record.shift_id)
+   * Backend ต้องตรวจสิทธิ์/หน่วยงาน/ผลัด และ exclude รูปภาพ
+   */
+  async function loadPlannedReportFormData(
+    guardDutyShift: GuardDutyShift,
+  ): Promise<PlanReportLoadResult> {
+    const currentTimeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    if (
+      (!selectedCheckpoint && !selectedPlannedHistoryItem) ||
+      currentTimeRecordId === null
+    ) {
+      throw new Error("ไม่พบ time_record_id สำหรับโหลดรายงานตามแผน");
+    }
+
+    // ส่งผลลัพธ์ A/B/C กลับทั้งชุด รวม last_saved จาก Backend
+    // ไม่แปลง null (ไม่เคยบันทึก) หรือ undefined (Backend ยังไม่ส่งฟิลด์นี้)
+    const result: PlanReportLoadResult = await workReportPlannedLookupService.getFormData({
+      time_record_id: currentTimeRecordId,
+      guard_duty_shift: guardDutyShift,
+    });
+    return result;
+  }
+
+  /**
+   * Lookup เป็นผู้เลือกข้อมูล A/B/C ส่วนหัวรายงานถูก ensure ก่อนเปิดฟอร์มแล้ว
+   * ใช้เลขเอกสารเดิมได้ทุกกรณี โดยไม่สร้างหัวรายงานหรือผูกผลัดตอนเลือก radio
+   * กรณี B เป็นข้อมูลต้นแบบในฟอร์ม การโหลดนี้ไม่เขียนทับรายงานก่อนหน้า
+   */
+  async function preparePlannedReport(
+    params: PreparePlannedReportParams,
+  ): Promise<PlannedReportPrepared> {
+    const timeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+
+    if (
+      (!selectedCheckpoint && !selectedPlannedHistoryItem) ||
+      !Number.isSafeInteger(timeRecordId) ||
+      timeRecordId === null ||
+      timeRecordId <= 0
+    ) {
+      throw new Error("ไม่พบ time_record_id สำหรับเตรียมรายงานตามแผน");
+    }
+    if (params.draft.guardDutyShift !== params.guardDutyShift) {
+      throw new Error("ผลัด รปภ. ของข้อมูลที่โหลดไม่ตรงกับที่เลือก");
+    }
+    if (!["A", "B", "C"].includes(params.case)) {
+      throw new Error("สถานะการโหลดรายงานตามแผนไม่ถูกต้อง");
+    }
+
+    // ประวัติต้องอ่านรายงานที่เลือกเท่านั้น ไม่สร้างรายงานทดแทนเมื่อหาไม่พบ
+    // Flow Check-in ใช้ Planned ensure ซึ่งต้องคืนหัวรายงาน/เลขเอกสารเดิม
+    const report = selectedPlannedHistoryItem
+      ? await workReportService.getPlannedWorkReportByTimeRecordId(timeRecordId)
+      : await ensurePlannedReportHeader(timeRecordId);
+
+    if (report.time_record_id !== timeRecordId || report.report_type !== "planned") {
+      throw new Error("หัวรายงานตามแผนไม่ตรงกับ time_record_id ปัจจุบัน");
+    }
+    if (report.report_status !== "active" || !report.is_active || report.mark_flag) {
+      throw new Error("รายงานตามแผนถูกยกเลิกหรือไม่พร้อมแก้ไข");
+    }
+    if (
+      selectedPlannedHistoryItem &&
+      report.work_report_id !== selectedPlannedHistoryItem.workReportId
+    ) {
+      throw new Error("เลขรายงานปัจจุบันไม่ตรงกับประวัติที่เลือก");
+    }
+    const documentNo = report.document_no?.trim();
+    if (!documentNo) {
+      throw new Error("Backend ไม่คืนรหัสอ้างอิงเอกสารของรายงานตามแผน");
+    }
+    return { documentNo };
+  }
+
+  /** โหลด Stage Save จาก IndexedDB ของเครื่องนี้เท่านั้น (ไม่เรียก Backend). */
+  async function loadPlannedSiteDrafts(
+    guardDutyShift: GuardDutyShift,
+  ): Promise<PersistedSiteDraft | null> {
+    const timeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    const key = plannedStageKey(timeRecordId ?? 0, empCode, guardDutyShift);
+    const local = await readPlannedStage(key);
+    if (local && (local.draft.guardDutyShift !== guardDutyShift ||
+        !Array.isArray(local.stagedSiteIds) ||
+        !Number.isSafeInteger(local.revision) || local.revision < 1)) {
+      throw new Error("ข้อมูลแบบร่างในเครื่องไม่ตรงกับผลัดปัจจุบัน");
+    }
+    return local;
+  }
+
+  /** เก็บเฉพาะป้อมที่กด Stage Save ลง IndexedDB โดยไม่บันทึกรายงานหลัก. */
+  async function savePlannedSiteDraft(
+    draft: OnPlanReportDraft,
+    siteId: string,
+    expectedRevision: number,
+  ): Promise<PersistedSiteDraft> {
+    const timeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    if (!draft.guardDutyShift || !draft.sections["2"].some((site) => site.id === siteId)) {
+      throw new Error("ไม่พบผลัดหรือจุดรักษาการณ์ที่ต้องการบันทึกแบบร่าง");
+    }
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new Error("Revision ของแบบร่างจุดรักษาการณ์ไม่ถูกต้อง");
+    }
+    const key = plannedStageKey(timeRecordId ?? 0, empCode, draft.guardDutyShift);
+    return writePlannedStage(key, draft, siteId, expectedRevision);
+  }
+
+  /** ลบเฉพาะแบบร่างจุดรักษาการณ์ของรายงานและผลัดนี้ เมื่อเลือกไม่บันทึก */
+  async function discardPlannedSiteDrafts(guardDutyShift: GuardDutyShift): Promise<void> {
+    const timeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    const key = plannedStageKey(timeRecordId ?? 0, empCode, guardDutyShift);
+    await clearPlannedStage(key);
+  }
+
+  async function savePlannedReportDraft(
+    draft: OnPlanReportDraft,
+    changes?: Omit<PlannedWorkReportDraftPatch, "guardDutyShift" | "updated_by"> | null,
+  ): Promise<void> {
+    const timeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId === null || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id สำหรับบันทึกรายงานตามแผน");
+    }
+    if (!draft.guardDutyShift) {
+      throw new Error("กรุณาเลือกผลัด รปภ. ก่อนบันทึกรายงาน");
+    }
+
+    // ถ้ารายงานหลักไม่มีรายการเปลี่ยน ก็ล้างเฉพาะ Stage ที่เคยเก็บในเครื่อง.
+    // การล้างนี้เกิดหลังผู้ใช้กดบันทึกหลักแล้วเท่านั้น ไม่ใช่ตอนบันทึกแต่ละป้อม.
+    const stageKey = plannedStageKey(timeRecordId, empCode, draft.guardDutyShift);
+    if (changes === null) {
+      await clearPlannedStage(stageKey);
+      return;
+    }
+    // undefined = รายงานหลักยังไม่เคยบันทึก; PUT ครั้งแรก
+    // object = มีรายการเปลี่ยนแปลง; PATCH เฉพาะส่วนที่เปลี่ยน
+    const report = changes === undefined
+      ? await workReportService.savePlannedReportDraft(timeRecordId, {
+          ...draft,
+          guardDutyShift: draft.guardDutyShift,
+          updated_by: empCode,
+        })
+      : await workReportService.patchPlannedReportDraft(timeRecordId, {
+          ...changes,
+          guardDutyShift: draft.guardDutyShift,
+          updated_by: empCode,
+        });
+    if (report.time_record_id !== timeRecordId || report.report_type !== "planned") {
+      throw new Error("Backend คืนรายงานที่ไม่ตรงกับรายการลงเวลาปัจจุบัน");
+    }
+    // ล้าง Stage ในเครื่องหลัง Backend ยืนยันการบันทึกรายงานหลักสำเร็จเท่านั้น.
+    try {
+      await clearPlannedStage(stageKey);
+    } catch (error) {
+      console.error("[PlannedStage] Main report saved, but local stage cleanup failed", error);
+      throw new Error("บันทึกรายงานหลักสำเร็จแล้ว แต่ล้างแบบร่างในเครื่องไม่สำเร็จ กรุณาอย่ากดบันทึกซ้ำและตรวจสอบข้อมูลก่อนเปิดใหม่");
+    }
+  }
+
+  /**
+   * Resolve a real, still-open assignment linked to the historical time record.
+   * Never invent an assignment ID, shift ID, or previously verified GPS fix.
+   * The daily endpoint is also used by the Checkpoint screen and exposes the
+   * assignment's time_record_id, action shift, owner and action window.
+   */
+  async function resolvePlannedHistoryCheckoutAssignment(
+    timeRecordId: number,
+    record: TimeRecordResponse,
+  ): Promise<Pick<SelectedCheckpoint, "assignmentId" | "unitName" | "shiftId" | "workDate" | "patrolAreaValues">> {
+    type HistoryAssignmentRow = {
+      assignment_id: number;
+      time_record_id?: number | null;
+      assignment_status: string;
+      unit_name: string;
+      action_shift_id?: number | null;
+      shift_id?: number | null;
+      in_progress_employee_code?: string | null;
+      started_by?: string | null;
+      can_action?: boolean | null;
+      action_disabled_reason?: string | null;
+    };
+
+    const workDate = record.work_date;
+    if (!workDate || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+      throw new Error("ไม่พบวันที่ปฏิบัติงานของรายการ Check-in เดิม");
+    }
+
+    // First search the selected Checkpoint area (if any); then the employee's
+    // own area. Both lookups are read-only and cannot create assignments.
+    const scopes = checkpointAreaSelection
+      ? [{ divisionId: checkpointAreaSelection.divisionId, routeId: checkpointAreaSelection.routeId }, {}]
+      : [{}];
+    let matchedRows: HistoryAssignmentRow[] = [];
+
+    for (const scope of scopes) {
+      const responses = await Promise.allSettled(
+        (["day", "night"] as const).map((shiftType) =>
+          getDailyCheckpointAssignments({
+            workDate,
+            shiftType,
+            employeeCode: empCode,
+            ...scope,
+          }),
+        ),
+      );
+      const candidates = responses.flatMap((response) =>
+        response.status === "fulfilled"
+          ? (response.value as HistoryAssignmentRow[])
+          : [],
+      );
+      const byAssignmentId = new Map<number, HistoryAssignmentRow>();
+      for (const row of candidates) {
+        if (row.time_record_id === timeRecordId &&
+            Number.isSafeInteger(row.assignment_id) && row.assignment_id > 0) {
+          byAssignmentId.set(row.assignment_id, row);
+        }
+      }
+      matchedRows = Array.from(byAssignmentId.values());
+      if (matchedRows.length) break;
+    }
+
+    if (matchedRows.length !== 1) {
+      throw new Error(
+        "ไม่สามารถยืนยัน Assignment ของ Check-in เดิมได้ กรุณากลับไปตารางงานสายตรวจและเลือกงานที่อยู่ระหว่างการเข้าตรวจเพื่อออกงาน",
+      );
+    }
+
+    const assignment = matchedRows[0];
+    if (assignment.assignment_status !== "in_progress") {
+      throw new Error("Assignment นี้ไม่ได้อยู่ระหว่างการเข้าตรวจ กรุณาโหลดตารางงานใหม่");
+    }
+    const assignedTo = assignment.in_progress_employee_code ?? assignment.started_by;
+    if (assignedTo && assignedTo !== empCode) {
+      throw new Error("ไม่สามารถออกงานแทนพนักงานที่ถือ Assignment นี้ได้");
+    }
+    if (assignment.can_action === false) {
+      throw new Error(assignment.action_disabled_reason || "ขณะนี้ยังไม่สามารถออกงานในช่วงเวลานี้ได้");
+    }
+
+    const recordedShiftId =
+      "shift_id" in record && typeof record.shift_id === "number"
+        ? record.shift_id
+        : null;
+    const shiftId = assignment.action_shift_id ?? recordedShiftId ?? assignment.shift_id;
+    if (!Number.isSafeInteger(shiftId) || !shiftId || shiftId <= 0 ||
+        !assignment.unit_name?.trim()) {
+      throw new Error("ข้อมูลหน่วยงานหรือผลัดสายตรวจเดิมไม่สมบูรณ์ กรุณากลับไปตารางงานสายตรวจ");
+    }
+    if (recordedShiftId !== null && recordedShiftId !== shiftId) {
+      throw new Error("ผลัดสายตรวจของ Assignment ไม่ตรงกับ Check-in เดิม");
+    }
+
+    // Verify server-side association and that the check-in is still open.
+    const openRecord = await timeRecordService.getOpenCheckpointTimeRecordByEmployeeCode(
+      empCode,
+      assignment.assignment_id,
+    );
+    if (!openRecord || openRecord.time_record_id !== timeRecordId ||
+        !openRecord.checkin || openRecord.checkout) {
+      throw new Error("ไม่พบ Check-in ค้างของ Assignment นี้ หรือมีการออกงานไปแล้ว");
+    }
+
+    return {
+      assignmentId: assignment.assignment_id,
+      unitName: assignment.unit_name,
+      shiftId,
+      workDate,
+      // Historical report rows do not contain a verified patrol-area trail.
+      patrolAreaValues: [],
+    };
+  }
+
+  async function savePlannedReportAndCheckout(
+    draft: OnPlanReportDraft,
+    changes?: Omit<PlannedWorkReportDraftPatch, "guardDutyShift" | "updated_by"> | null,
+  ): Promise<void> {
+    const historyItem = selectedPlannedHistoryItem;
+    if (historyItem && historyItem.status !== "in_progress") {
+      throw new Error("รายการนี้ตรวจเสร็จแล้ว ไม่สามารถออกงานซ้ำได้");
+    }
+    if (!historyItem && !selectedCheckpoint) {
+      throw new Error("กรุณาเปิดรายการที่กำลังเข้าตรวจจากตารางงานก่อนออกงาน");
+    }
+    const timeRecordId = historyItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    if (timeRecordId === null) {
+      throw new Error("ไม่พบรายการลงเวลาเข้าที่ยังเปิดอยู่");
+    }
+
+    // The historical path must resolve a genuine open assignment first.
+    // In either path, GPS is verified afresh before any report save/checkout.
+    setIsCheckingPlannedCheckoutLocation(true);
+    let verifiedCheckoutLocation: PassedLocation;
+    let checkoutAssignment: Pick<SelectedCheckpoint, "assignmentId" | "unitName" | "shiftId" | "workDate" | "patrolAreaValues">;
+    try {
+      const record = await timeRecordService.getTimeRecordById(timeRecordId);
+      if (record.employee_code !== empCode || !record.checkin || record.checkout) {
+        throw new Error("รายการนี้ไม่อยู่ในสถานะที่ออกงานได้ กรุณาโหลดรายการใหม่");
+      }
+
+      checkoutAssignment = historyItem
+        ? await resolvePlannedHistoryCheckoutAssignment(timeRecordId, record)
+        : selectedCheckpoint!;
+
+      // Prevent checkout of a different assignment than the selected record.
+      if (
+        "assignment_id" in record &&
+        record.assignment_id != null &&
+        record.assignment_id !== checkoutAssignment.assignmentId
+      ) {
+        throw new Error("รายการลงเวลาไม่ตรงกับหน่วยงานที่เลือกจากตารางงานสายตรวจ");
+      }
+
+      verifiedCheckoutLocation = await verifyPlannedCheckoutLocation(
+        checkoutAssignment.assignmentId,
+        checkoutAssignment.unitName,
+      );
+    } finally {
+      setIsCheckingPlannedCheckoutLocation(false);
+    }
+
+    await savePlannedReportDraft(draft, changes);
+    goFaceVerify("out", {
+      assignmentId: checkoutAssignment.assignmentId,
+      unitName: checkoutAssignment.unitName,
+      passedLocation: verifiedCheckoutLocation,
+      patrolAreaValues: checkoutAssignment.patrolAreaValues,
+      shiftId: checkoutAssignment.shiftId,
+      workDate: checkoutAssignment.workDate,
+    });
+  }
+
+  async function changePlannedReportGuardShift(
+    from: GuardDutyShift,
+    to: GuardDutyShift,
+  ): Promise<void> {
+    const timeRecordId =
+      selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId;
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId === null || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id สำหรับแก้ผลัด รปภ.");
+    }
+    const report = await workReportService.changePlannedReportGuardShift(timeRecordId, {
+      expected_guard_duty_shift: from,
+      guard_duty_shift: to,
+      updated_by: empCode,
+    });
+    if (report.time_record_id !== timeRecordId || report.report_type !== "planned" ||
+        !report.is_active || report.mark_flag) {
+      throw new Error("Backend คืนรายงานตามแผนที่ไม่ตรงกับรายการลงเวลาปัจจุบัน");
+    }
+  }
+
   function backToCheckpointAfterPlanReport() {
     clearCheckpointFlowState();
     setStack((current) => {
+      // เมื่อเปิดแก้ไขจากเมนูรายงาน ให้กลับหน้า PatrolReport เดิม
+      // ไม่พากลับ Checkpoint เหมือนการเข้าตรวจตามปกติ
+      if (
+        current[current.length - 1] === "recorPlan" &&
+        current[current.length - 2] === "patrolReport"
+      ) {
+        return current.slice(0, -1);
+      }
+
       const checkpointIndex = current.lastIndexOf("checkpoint");
       return checkpointIndex >= 0
         ? current.slice(0, checkpointIndex + 1)
@@ -1722,15 +2581,15 @@ export default function App() {
       goHomeAfterAttendanceCheckout();
       return;
     }
-    if (goToRecorPlanAfterCheckpointCheckIn()) return;
+    if (await goToRecorPlanAfterCheckpointCheckIn()) return;
     setStack((s) => {
       const prev = s[s.length - 2];
       if (prev === "checkInOut") return s.slice(0, -1);
       return [...s.slice(0, -1), "checkInOut"];
     });
   }
-  function goCheckpointFromFaceVerify() {
-    if (goToRecorPlanAfterCheckpointCheckIn()) return;
+  async function goCheckpointFromFaceVerify() {
+    if (await goToRecorPlanAfterCheckpointCheckIn()) return;
     /**
      * กรณี Checkpoint / ตารางงานสายตรวจ
      * หลังบันทึก time_record สำเร็จและกดตกลงใน SuccessModal:
@@ -1845,13 +2704,36 @@ export default function App() {
           />
         )}
       {route === "recorPlan" &&
-        selectedCheckpoint !== null &&
-        checkpointCheckedInRecordId !== null && (
+        (selectedCheckpoint !== null || selectedPlannedHistoryItem !== null) &&
+        (selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId) !== null && (
           <RecorPlan
+            key={`${selectedPlannedHistoryItem ? "history" : "checkin"}-${
+              selectedPlannedHistoryItem?.timeRecordId ?? checkpointCheckedInRecordId
+            }`}
             empCode={empCode}
             displayName={displayName}
-            unitName={selectedCheckpoint.unitName}
-            routeLabel={selectedCheckpoint.patrolAreaValues.join(" ")}
+            unitName={selectedPlannedHistoryItem?.locationName ?? selectedCheckpoint?.unitName ?? null}
+            routeLabel={selectedPlannedHistoryItem
+              ? null // ประวัติไม่ควรนำเขต/เส้นทางปัจจุบันมาแสดงเป็นข้อมูลเดิม
+              : selectedCheckpoint?.patrolAreaValues.join(" ") ?? null}
+            onLoadReportData={loadPlannedReportFormData}
+            onLoadSavedShift={loadSavedPlannedGuardShift}
+            onPrepareReport={preparePlannedReport}
+            onLoadSiteDrafts={loadPlannedSiteDrafts}
+            onSaveSiteDraft={savePlannedSiteDraft}
+            onDiscardSiteDrafts={discardPlannedSiteDrafts}
+            onSave={savePlannedReportDraft}
+            onReturnToCheckpointAfterSave={
+              selectedPlannedHistoryItem?.status === "completed"
+                ? backToCheckpointAfterPlanReport
+                : undefined
+            }
+            onSaveAndCheckout={
+              !selectedPlannedHistoryItem || selectedPlannedHistoryItem.status === "in_progress"
+                ? savePlannedReportAndCheckout
+                : undefined
+            }
+            onChangeGuardShift={changePlannedReportGuardShift}
             onBack={backToCheckpointAfterPlanReport}
           />
         )}
@@ -1881,6 +2763,14 @@ export default function App() {
             });
           }}
           onBack={back}
+          onEditPlannedHistory={(item) => {
+            void openPlannedReportFromHistory(item).catch((error) => {
+              console.error("[App] OPEN PLANNED HISTORY ERROR", error);
+              alert(error instanceof Error
+                ? error.message
+                : "ไม่สามารถเปิดรายงานตามแผนจากประวัติได้");
+            });
+          }}
           onGoCheckInOut={(payload) => {
             void goCheckInOut(payload).catch((error) => {
               console.error("[App] GO CHECKINOUT ERROR FROM CHECKPOINT", {
@@ -1946,7 +2836,44 @@ export default function App() {
           }}
         />
       )}
-      {route === "patrolReport" && <PatrolReportPage onBack={back} />}
+      {route === "patrolReport" && (
+        <PatrolReportPage
+          onBack={back}
+          onEditPlannedReport={(item) => {
+            void (async () => {
+              // /reports/patrol อาจไม่มี work_report_id ในรายการ
+              // โหลดหัวรายงานจริงโดย time_record_id; ห้ามใช้ row.id ทดแทน
+              const report = await workReportService.getPlannedWorkReportByTimeRecordId(
+                item.timeRecordId,
+              );
+              if (
+                report.report_type !== "planned" ||
+                report.time_record_id !== item.timeRecordId ||
+                !Number.isSafeInteger(report.work_report_id) ||
+                report.work_report_id <= 0
+              ) {
+                throw new Error("ไม่พบรายงานตามแผนที่ตรงกับรายการที่เลือก");
+              }
+              if (
+                item.workReportId !== null &&
+                item.workReportId !== report.work_report_id
+              ) {
+                throw new Error("รหัสรายงานที่เลือกไม่ตรงกับรายงานใน Backend");
+              }
+              await openPlannedReportFromHistory({
+                ...item,
+                workReportId: report.work_report_id,
+                documentNo: report.document_no ?? item.documentNo,
+              }, "patrolReport");
+            })().catch((error) => {
+              console.error("[App] OPEN PLANNED REPORT FROM PATROL ERROR", error);
+              alert(error instanceof Error
+                ? error.message
+                : "ไม่สามารถเปิดรายงานตามแผนเดิมได้");
+            });
+          }}
+        />
+      )}
       {route === "attendanceFaceVerify" && (
         <AttendanceFaceVerify
           empCode={empCode}
@@ -1984,6 +2911,10 @@ export default function App() {
       {route === "dashboard" && (
         <Dashboard empCode={empCode} onLogout={onLogout} />
       )}
+      <LoadingModal
+        isOpen={isCheckingAttendanceLocation || isCheckingPlannedCheckoutLocation}
+        message="กำลังตรวจสอบตำแหน่ง..."
+      />
       <OutOfAreaModal
         open={outOfAreaModalOpen}
         onClose={() => setOutOfAreaModalOpen(false)}

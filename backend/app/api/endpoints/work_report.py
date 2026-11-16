@@ -6,6 +6,10 @@ from app.core.constants import DBConstants
 from app.schemas.work_report import (
     WorkReportAction,
     WorkReportCreate,
+    WorkReportPlannedCreate,
+    WorkReportPlannedDraftPatch,
+    WorkReportPlannedDraftSave,
+    WorkReportPlannedGuardShiftChange,
     WorkReportResponse,
     WorkReportUpdate,
 )
@@ -14,6 +18,10 @@ from app.services.work_report import WorkReportService
 
 router = APIRouter(tags=["Work Reports"])
 
+
+# ============================================================
+# Create - Unplanned Work Report
+# ============================================================
 
 @router.post(
     "/",
@@ -30,6 +38,113 @@ def create_work_report(
     )
 
 
+# ============================================================
+# Create - Planned Work Report
+#
+# report_type="planned" is assigned by the Service.
+# Does not require purpose_selections.
+# ============================================================
+
+@router.post(
+    "/planned",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_planned_report(
+    payload: WorkReportPlannedCreate,
+    db: Session = Depends(get_db),
+) -> WorkReportResponse:
+    return WorkReportService.create_planned_report(
+        db=db,
+        payload=payload,
+    )
+
+
+# ============================================================
+# Ensure - Planned Work Report (after successful Checkpoint Check-in)
+#
+# Creates or returns the existing planned work_report header and
+# document_no without requiring a guard duty shift at this stage.
+# Guard duty shift is assigned later through the planned report flow.
+# This must NOT invoke the unplanned ensure service.
+# ============================================================
+
+@router.post(
+    "/planned/time-record/{time_record_id}/ensure",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def ensure_planned_report_for_time_record(
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+) -> WorkReportResponse:
+    return WorkReportService.ensure_planned_report_for_time_record(
+        db=db,
+        time_record_id=time_record_id,
+    )
+
+
+# ============================================================
+# Save - Planned Work Report
+# Replaces the current draft's sections 1-7 in one transaction.
+# The service verifies the planned report, shift and related items.
+# ============================================================
+
+@router.put(
+    "/planned/time-record/{time_record_id}/draft",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def save_planned_report_draft(
+    payload: WorkReportPlannedDraftSave,
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+) -> WorkReportResponse:
+    return WorkReportService.save_planned_report_draft(
+        db=db,
+        time_record_id=time_record_id,
+        payload=payload,
+    )
+
+
+@router.patch(
+    "/planned/time-record/{time_record_id}/draft",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def patch_planned_report_draft(
+    payload: WorkReportPlannedDraftPatch,
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+) -> WorkReportResponse:
+    return WorkReportService.patch_planned_report_draft(
+        db=db,
+        time_record_id=time_record_id,
+        payload=payload,
+    )
+
+
+@router.patch(
+    "/planned/time-record/{time_record_id}/guard-shift",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def change_planned_report_guard_shift(
+    payload: WorkReportPlannedGuardShiftChange,
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+) -> WorkReportResponse:
+    return WorkReportService.change_planned_report_guard_shift(
+        db=db,
+        time_record_id=time_record_id,
+        payload=payload,
+    )
+
+
+# ============================================================
+# Ensure - Unplanned Work Report
+# ============================================================
+
 @router.post(
     "/time-record/{time_record_id}/ensure",
     response_model=WorkReportResponse,
@@ -44,6 +159,10 @@ def ensure_work_report_for_time_record(
         time_record_id=time_record_id,
     )
 
+
+# ============================================================
+# Signature - Unplanned Work Report
+# ============================================================
 
 @router.post(
     "/{work_report_id}/signature",
@@ -67,6 +186,10 @@ def save_work_report_signature(
         updated_by=updated_by,
     )
 
+
+# ============================================================
+# List - Unplanned Work Reports
+# ============================================================
 
 @router.get(
     "/",
@@ -97,6 +220,31 @@ def get_work_reports(
     )
 
 
+# ============================================================
+# Get - Planned Work Report by Time Record ID
+# ============================================================
+
+@router.get(
+    "/planned/time-record/{time_record_id}",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_planned_report_by_time_record_id(
+    time_record_id: int = Path(..., gt=0),
+    include_deleted: bool = Query(default=False),
+    db: Session = Depends(get_db),
+) -> WorkReportResponse:
+    return WorkReportService.get_planned_report_by_time_record_id(
+        db=db,
+        time_record_id=time_record_id,
+        include_deleted=include_deleted,
+    )
+
+
+# ============================================================
+# Get - Unplanned Work Report by Time Record ID
+# ============================================================
+
 @router.get(
     "/time-record/{time_record_id}",
     response_model=WorkReportResponse,
@@ -113,6 +261,10 @@ def get_work_report_by_time_record_id(
         include_deleted=include_deleted,
     )
 
+
+# ============================================================
+# Get - Unplanned Work Report by ID
+# ============================================================
 
 @router.get(
     "/{work_report_id}",
@@ -131,6 +283,10 @@ def get_work_report_by_id(
     )
 
 
+# ============================================================
+# Update - Unplanned Work Report
+# ============================================================
+
 @router.patch(
     "/{work_report_id}",
     response_model=WorkReportResponse,
@@ -147,6 +303,10 @@ def update_work_report(
         payload=payload,
     )
 
+
+# ============================================================
+# Cancel - Unplanned Work Report
+# ============================================================
 
 @router.patch(
     "/{work_report_id}/cancel",
@@ -165,6 +325,10 @@ def cancel_work_report(
     )
 
 
+# ============================================================
+# Deactivate - Unplanned Work Report
+# ============================================================
+
 @router.patch(
     "/{work_report_id}/deactivate",
     response_model=WorkReportResponse,
@@ -182,6 +346,10 @@ def deactivate_work_report(
     )
 
 
+# ============================================================
+# Activate - Unplanned Work Report
+# ============================================================
+
 @router.patch(
     "/{work_report_id}/activate",
     response_model=WorkReportResponse,
@@ -198,6 +366,10 @@ def activate_work_report(
         updated_by=payload.updated_by,
     )
 
+
+# ============================================================
+# Delete - Unplanned Work Report
+# ============================================================
 
 @router.delete(
     "/{work_report_id}",

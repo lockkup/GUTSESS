@@ -37,9 +37,11 @@ import {
   type PatrolReportExportJobResponse,
 } from "@/services/patrolReportExportApi";
 
+import type { PlannedReportHistoryItem } from "@/types/workReportPlannedHistory";
 import styles from "./PatrolReport.module.css";
 
 type ShiftValue = "all" | "day" | "night";
+type PersonnelMode = "self" | "other" | null;
 type ReportPlanMode = "planned" | "outside_plan";
 type ReportPlanModeSelection = Record<ReportPlanMode, boolean>;
 
@@ -52,8 +54,14 @@ type StatusFilterValue =
   | PatrolReportStatusFilter;
 type DatePickerField = "start" | "end";
 
+type PatrolReportEditTarget = Omit<PlannedReportHistoryItem, "workReportId"> & {
+  // รหัสรายงานอาจไม่อยู่ในผลลัพธ์ /reports/patrol ให้ App ดึงจาก Backend ก่อนเปิด
+  workReportId: number | null;
+};
+
 type PatrolReportPageProps = {
   onBack: () => void;
+  onEditPlannedReport?: (item: PatrolReportEditTarget) => void;
 };
 
 type FetchPatrolReportOptions = {
@@ -86,6 +94,13 @@ type ExtraPatrolReportFilterParams = {
 
 type PatrolReportDisplayRow = PatrolReportRow & {
   reportPlanMode: ReportPlanMode;
+  // IDs are nullable until the patrol-report API is updated to expose them.
+  timeRecordId?: number | string | null;
+  time_record_id?: number | string | null;
+  workReportId?: number | string | null;
+  work_report_id?: number | string | null;
+  documentNo?: string | null;
+  document_no?: string | null;
 
   assignmentStatus?: PatrolStatus | null;
   assignment_status?: PatrolStatus | null;
@@ -712,6 +727,23 @@ function getDisplayStatus(row: PatrolReportDisplayRow): ReportDisplayStatus {
   return getAssignmentStatus(row);
 }
 
+function getExistingReportIds(row: PatrolReportDisplayRow) {
+  const timeRecordId = Number(row.timeRecordId ?? row.time_record_id);
+  const workReportId = Number(row.workReportId ?? row.work_report_id);
+  return {
+    timeRecordId: Number.isSafeInteger(timeRecordId) && timeRecordId > 0
+      ? timeRecordId : null,
+    workReportId: Number.isSafeInteger(workReportId) && workReportId > 0
+      ? workReportId : null,
+  };
+}
+
+function canOpenPlannedReportForEdit(row: PatrolReportDisplayRow) {
+  const status = getDisplayStatus(row);
+  return row.reportPlanMode === "planned" &&
+    (status === "completed" || status === "in_progress");
+}
+
 function getReportStatusLabel(
   row: PatrolReportDisplayRow,
   status: ReportDisplayStatus,
@@ -1049,25 +1081,13 @@ function getLocationOptionLabel(
 function getEmployeeOptionLabel(
   employeeCode: string,
   employeeName: string | null,
-  positionName: string | null,
 ) {
   const employeeNameText = employeeName?.trim();
-  const positionNameText = positionName?.trim();
 
-  // แสดงเฉพาะชื่อ/ตำแหน่ง ไม่แสดงรหัสพนักงานนำหน้า
-  if (employeeNameText && positionNameText) {
-    return `${employeeNameText} (${positionNameText})`;
-  }
-
-  if (employeeNameText) {
-    return employeeNameText;
-  }
-
-  if (positionNameText) {
-    return positionNameText;
-  }
-
-  return employeeCode;
+  // Dropdown แสดง "รหัสพนักงาน - ชื่อ นามสกุล" โดยไม่แสดงตำแหน่ง
+  return employeeNameText
+    ? `${employeeCode} - ${employeeNameText}`
+    : employeeCode;
 }
 
 function getApiOriginForImage() {
@@ -1262,12 +1282,11 @@ function StatusIcon({
   );
 }
 
-export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
+export default function PatrolReportPage({ onBack, onEditPlannedReport }: PatrolReportPageProps) {
   // รหัสผู้สั่ง Export ต้องเป็นผู้ที่ Login อยู่จริง
-  // ไม่ใช้ employeeCodeText เพราะเป็นเพียงตัวกรองรายสายตรวจ
-  const requestedBy = useStore(
-    (state) => state.authEmployee?.employee_code ?? "",
-  );
+  // ไม่ใช้ employeeCodeText เพราะเป็นเพียงตัวกรองข้อมูลรายบุคคล
+  const authEmployee = useStore((state) => state.authEmployee);
+  const requestedBy = authEmployee?.employee_code ?? "";
 
   const [patrolRows, setPatrolRows] = useState<PatrolReportDisplayRow[]>([]);
   const [filterOptions, setFilterOptions] =
@@ -1298,6 +1317,12 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
   const [employeeCodeText, setEmployeeCodeText] = useState(
     DEFAULT_EMPLOYEE_CODE_TEXT,
   );
+  // ค่าเริ่มต้นให้ดูข้อมูลรายบุคคลอื่นๆ โดยยังไม่กรองรหัสพนักงาน
+  const [personnelMode, setPersonnelMode] = useState<PersonnelMode>("other");
+
+  // ตัวกรองเดียวกันใช้ทั้งบนหน้ารายงานและ PDF
+  const selectedEmployeeCode =
+    personnelMode === "self" ? requestedBy.trim() : employeeCodeText.trim();
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [activeDatePicker, setActiveDatePicker] =
@@ -1337,6 +1362,30 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
   const hasSelectedDivision = selectedDivisionId !== undefined;
 
   const hasRequiredReportScope = hasSelectedDepartment && hasSelectedDivision;
+
+  const openPlannedReportForEdit = useCallback((row: PatrolReportDisplayRow) => {
+    if (!onEditPlannedReport || !canOpenPlannedReportForEdit(row)) return;
+
+    const { timeRecordId, workReportId } = getExistingReportIds(row);
+    if (timeRecordId === null) {
+      // อย่าปิดการกดโดยไม่แจ้งสาเหตุ เพราะทำให้ผู้ใช้คิดว่าปุ่มเสีย
+      alert("ไม่พบ time_record_id ของรายการนี้ใน /reports/patrol กรุณาตรวจสอบ Backend");
+      return;
+    }
+
+    const status = getDisplayStatus(row);
+    if (status !== "completed" && status !== "in_progress") return;
+
+    onEditPlannedReport({
+      timeRecordId,
+      workReportId,
+      documentNo: row.documentNo ?? row.document_no ?? "",
+      locationName: row.siteName,
+      checkin: row.checkInDateTime ?? row.check_in_date_time ?? null,
+      checkout: row.checkOutDateTime ?? row.check_out_date_time ?? null,
+      status,
+    });
+  }, [onEditPlannedReport]);
 
   const handleOpenImagePreview = useCallback(
     (imageUrl: string, title: string) => {
@@ -1716,6 +1765,38 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
     selectedRouteId,
   ]);
 
+  // Show the login user's name even if current region filters exclude them.
+  const selfEmployeeName = useMemo(() => {
+    const employeeCode = requestedBy.trim();
+    const optionName = filterOptions.employees
+      .find((option) => option.employeeCode.trim() === employeeCode)
+      ?.employeeName?.trim();
+
+    if (optionName) return optionName;
+
+    const user = authEmployee as unknown as Record<string, unknown> | null;
+    if (!user) return null;
+
+    const pickText = (...values: unknown[]) =>
+      values.find(
+        (value): value is string =>
+          typeof value === "string" && value.trim().length > 0,
+      )?.trim() ?? "";
+
+    const fullName = pickText(
+      user.full_name,
+      user.fullName,
+      user.employee_name,
+      user.employeeName,
+      user.name,
+    );
+    if (fullName) return fullName;
+
+    const firstName = pickText(user.first_name, user.firstName);
+    const lastName = pickText(user.last_name, user.lastName);
+    return [firstName, lastName].filter(Boolean).join(" ") || null;
+  }, [authEmployee, filterOptions.employees, requestedBy]);
+
   const employeeOptions = useMemo(() => {
     // ป้องกันไม่ให้รายสายตรวจแสดงก่อนเลือก ภาค + เขต
     if (
@@ -1775,7 +1856,33 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
     setEmptyErrorMessage(null);
   };
 
+  const handlePersonnelModeChange = (mode: Exclude<PersonnelMode, null>) => {
+    setPersonnelMode(mode);
+    setEmployeeCodeText(DEFAULT_EMPLOYEE_CODE_TEXT);
+    setPatrolRows([]);
+    setExpandedId(null);
+    setEmptyReason("need_filter");
+    setEmptyErrorMessage(null);
+  };
+
+  const handleEmployeeCodeChange = (value: string) => {
+    setPersonnelMode("other");
+    setEmployeeCodeText(value);
+    setPatrolRows([]);
+    setExpandedId(null);
+    setEmptyReason("need_filter");
+    setEmptyErrorMessage(null);
+  };
+
   const handleSearch = () => {
+    if (personnelMode === "self" && !selectedEmployeeCode) {
+      setPatrolRows([]);
+      setExpandedId(null);
+      setEmptyReason("error");
+      setEmptyErrorMessage("ไม่พบรหัสพนักงานของผู้ใช้งานที่เข้าสู่ระบบ");
+      return;
+    }
+
     if (!hasSelectedPlanMode) {
       setPatrolRows([]);
       setExpandedId(null);
@@ -1813,7 +1920,7 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
       divisionIdText,
       routeIdText,
       locationIdText,
-      employeeCodeText,
+      employeeCodeText: selectedEmployeeCode,
     });
   };
 
@@ -1835,6 +1942,7 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
     setRouteIdText(DEFAULT_ROUTE_ID_TEXT);
     setLocationIdText(DEFAULT_LOCATION_ID_TEXT);
     setEmployeeCodeText(DEFAULT_EMPLOYEE_CODE_TEXT);
+    setPersonnelMode("other");
     setExpandedId(null);
     setActiveDatePicker(null);
     setPreviewImage(null);
@@ -2059,7 +2167,7 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
           divisionId,
           routeId: toPositiveNumber(routeIdText),
           locationId: toPositiveNumber(locationIdText),
-          employeeCode: employeeCodeText.trim() || undefined,
+          employeeCode: selectedEmployeeCode || undefined,
           planModes: selectedPlanModes,
           shiftType: shiftValue,
           status: statusValue === "pending_reserved" ? "pending" : statusValue,
@@ -2268,65 +2376,110 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
             </select>
           </label>
 
-          <label className={styles.fieldGroup}>
-            <span className={styles.fieldLabel}>รายสายตรวจ</span>
-            <select
-              value={employeeCodeText}
-              onChange={(event) => {
-                setEmployeeCodeText(event.target.value);
-                setPatrolRows([]);
-                setExpandedId(null);
-                setEmptyReason("need_filter");
-                setEmptyErrorMessage(null);
-              }}
-              className={styles.select}
-              disabled={!hasRequiredReportScope || employeeOptions.length === 0}
-            >
-              <option value="">ทั้งหมด</option>
-              {employeeOptions.map((option, index) => (
-                <option
-                  key={makeReactKey("employee", option.employeeCode, index)}
-                  value={option.employeeCode}
-                >
-                  {getEmployeeOptionLabel(
-                    option.employeeCode,
-                    option.employeeName,
-                    option.positionName,
-                  )}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div
+            role="radiogroup"
+            aria-label="เลือกประเภทข้อมูลรายบุคคล"
+            style={{
+              gridColumn: "1 / -1",
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              columnGap: "28px",
+              rowGap: "10px",
+              background: "transparent",
+            }}
+          >
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="radio"
+                name="patrol-personnel-mode"
+                value="self"
+                checked={personnelMode === "self"}
+                onChange={() => handlePersonnelModeChange("self")}
+                style={{ accentColor: "#1769c2", margin: 0 }}
+              />
+              <span>ดูข้อมูลตนเอง</span>
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="radio"
+                name="patrol-personnel-mode"
+                value="other"
+                checked={personnelMode === "other"}
+                onChange={() => handlePersonnelModeChange("other")}
+                style={{ accentColor: "#1769c2", margin: 0 }}
+              />
+              <span>ดูข้อมูลรายบุคคลอื่นๆ</span>
+            </label>
+          </div>
 
-          <label className={styles.fieldGroup}>
-            <span className={styles.fieldLabel}>สถานะ</span>
+          <div className={styles.fieldGroup} style={{ gridColumn: "1 / -1" }}>
+            <label className={styles.fieldLabel} htmlFor="patrol-personnel-select">
+              เลือกข้อมูลรายบุคคล
+            </label>
             <select
-              value={statusValue}
-              onChange={(event) =>
-                setStatusValue(event.target.value as StatusFilterValue)
+              id="patrol-personnel-select"
+              value={
+                personnelMode === "self"
+                  ? requestedBy.trim()
+                  : employeeOptions.some(
+                        (option) => option.employeeCode === employeeCodeText,
+                      )
+                    ? employeeCodeText
+                    : ""
               }
+              onChange={(event) => handleEmployeeCodeChange(event.target.value)}
               className={styles.select}
-              disabled={!hasRequiredReportScope}
+              disabled={
+                personnelMode === "self" ||
+                !hasRequiredReportScope ||
+                employeeOptions.length === 0
+              }
+              style={personnelMode === "self" ? { opacity: 1 } : undefined}
             >
-              <option value="all">ทั้งหมด</option>
-              <option value="completed">
-                {planModes.planned && planModes.outside_plan
-                  ? "ตรวจแล้ว / เรียบร้อย(ติดตาม/มอบหมาย)"
-                  : planModes.outside_plan
-                    ? "เรียบร้อย(ติดตาม/มอบหมาย)"
-                    : "ตรวจแล้ว"}
-              </option>
-              <option value="completed_call">ตรวจแล้ว(โทร)</option>
-              <option value="in_progress">อยู่ระหว่างการเข้าตรวจ</option>
-              <option value="pending_takeover">
-                รอดำเนินการเข้าตรวจ(โดยผู้ตรวจ)
-              </option>
-              <option value="pending_reserved">
-                รอดำเนินการเข้าตรวจ (มีผู้จองแล้ว)
-              </option>
-              <option value="pending">รอดำเนินการเข้าตรวจ</option>
+              {personnelMode === "self" ? (
+                <option value={requestedBy.trim()}>
+                  {requestedBy.trim()
+                    ? getEmployeeOptionLabel(requestedBy.trim(), selfEmployeeName)
+                    : "ไม่พบข้อมูลผู้เข้าสู่ระบบ"}
+                </option>
+              ) : (
+                <>
+                  <option value="">ทั้งหมด</option>
+                  {employeeOptions.map((option, index) => (
+                    <option
+                      key={makeReactKey("employee", option.employeeCode, index)}
+                      value={option.employeeCode}
+                    >
+                      {getEmployeeOptionLabel(
+                        option.employeeCode,
+                        option.employeeName,
+                      )}
+                    </option>
+                  ))}
+                </>
+              )}
             </select>
-          </label>
+
+            {personnelMode !== "self" && (
+              <div className={styles.control}>
+                <input
+                  type="text"
+                  aria-label="กรอกรหัสพนักงานรายบุคคล"
+                  placeholder="กรอกรหัสพนักงานรายบุคคล"
+                  autoComplete="off"
+                  maxLength={20}
+                  value={employeeCodeText}
+                  onChange={(event) => handleEmployeeCodeChange(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") handleSearch();
+                  }}
+                  className={styles.input}
+                  disabled={!hasRequiredReportScope}
+                />
+              </div>
+            )}
+          </div>
 
           <div className={styles.fieldGroup} ref={startDatePickerWrapRef}>
             <span className={styles.fieldLabel}>จากวันที่</span>
@@ -2391,6 +2544,36 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
               <option value="all">ทั้งหมด</option>
               <option value="day">ผลัดกลางวัน</option>
               <option value="night">ผลัดกลางคืน</option>
+            </select>
+          </label>
+
+          <label className={styles.fieldGroup}>
+            <span className={styles.fieldLabel}>สถานะ</span>
+            <select
+              value={statusValue}
+              onChange={(event) =>
+                setStatusValue(event.target.value as StatusFilterValue)
+              }
+              className={styles.select}
+              disabled={!hasRequiredReportScope}
+            >
+              <option value="all">ทั้งหมด</option>
+              <option value="completed">
+                {planModes.planned && planModes.outside_plan
+                  ? "ตรวจแล้ว / เรียบร้อย(ติดตาม/มอบหมาย)"
+                  : planModes.outside_plan
+                    ? "เรียบร้อย(ติดตาม/มอบหมาย)"
+                    : "ตรวจแล้ว"}
+              </option>
+              <option value="completed_call">ตรวจแล้ว(โทร)</option>
+              <option value="in_progress">อยู่ระหว่างการเข้าตรวจ</option>
+              <option value="pending_takeover">
+                รอดำเนินการเข้าตรวจ(โดยผู้ตรวจ)
+              </option>
+              <option value="pending_reserved">
+                รอดำเนินการเข้าตรวจ (มีผู้จองแล้ว)
+              </option>
+              <option value="pending">รอดำเนินการเข้าตรวจ</option>
             </select>
           </label>
 
@@ -2515,6 +2698,7 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
                       const checkInDateTimeText = getCheckInDateTimeText(row);
                       const checkOutDateTimeText = getCheckOutDateTimeText(row);
 
+                      const canEdit = Boolean(onEditPlannedReport) && canOpenPlannedReportForEdit(row);
                       return (
                         <tr
                           key={makeReactKey(
@@ -2526,8 +2710,30 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
                           )}
                         >
                           <td>{index + 1}</td>
-                          <td>{contractText}</td>
-                          <td className={styles.textLeft}>{row.siteName}</td>
+                          <td>
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                className={styles.reportEditLink}
+                                onClick={() => openPlannedReportForEdit(row)}
+                                aria-label={`เปิดแก้ไขรายงานตามแผน ${contractText}`}
+                              >
+                                {contractText}
+                              </button>
+                            ) : contractText}
+                          </td>
+                          <td className={styles.textLeft}>
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                className={styles.reportEditLink}
+                                onClick={() => openPlannedReportForEdit(row)}
+                                aria-label={`เปิดแก้ไขรายงานตามแผน ${row.siteName}`}
+                              >
+                                {row.siteName}
+                              </button>
+                            ) : row.siteName}
+                          </td>
                           <td>{row.shiftLabel || "-"}</td>
                           <td>
                             <span
@@ -2669,6 +2875,7 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
                   index,
                 );
                 const isExpanded = expandedId === mobileRowKey;
+                const canEdit = Boolean(onEditPlannedReport) && canOpenPlannedReportForEdit(row);
                 const status = getDisplayStatus(row);
                 const reservedBy = getReservedBy(row);
                 const takeoverBy = getTakeoverBy(row);
@@ -2691,13 +2898,9 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
                       isExpanded ? styles.mobileCardExpanded : ""
                     }`}
                   >
-                    <button
-                      type="button"
+                    <div
                       className={styles.mobileCardButton}
-                      onClick={() =>
-                        setExpandedId(isExpanded ? null : mobileRowKey)
-                      }
-                      aria-expanded={isExpanded}
+                      onClick={() => setExpandedId(isExpanded ? null : mobileRowKey)}
                     >
                       <StatusIcon
                         status={status}
@@ -2711,12 +2914,36 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
                           <span className={styles.mobileNo}>{index + 1}</span>
 
                           <span className={styles.mobileCode}>
-                            {contractText}
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                className={styles.reportEditLink}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openPlannedReportForEdit(row);
+                                }}
+                                aria-label={`เปิดแก้ไขรายงานตามแผน ${contractText}`}
+                              >
+                                {contractText}
+                              </button>
+                            ) : contractText}
                           </span>
                         </div>
 
                         <strong className={styles.mobileSiteName}>
-                          {row.siteName}
+                          {canEdit ? (
+                            <button
+                              type="button"
+                              className={styles.reportEditLink}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openPlannedReportForEdit(row);
+                              }}
+                              aria-label={`เปิดแก้ไขรายงานตามแผน ${row.siteName}`}
+                            >
+                              {row.siteName}
+                            </button>
+                          ) : row.siteName}
                         </strong>
                       </div>
 
@@ -2758,14 +2985,23 @@ export default function PatrolReportPage({ onBack }: PatrolReportPageProps) {
                         )}
                       </span>
 
-                      <span className={styles.chevron}>
+                      <button
+                        type="button"
+                        className={`${styles.chevron} ${styles.mobileExpandControl}`}
+                        aria-expanded={isExpanded}
+                        aria-label={`${isExpanded ? "ย่อ" : "แสดง"}รายละเอียดการเข้าออก ${row.siteName}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setExpandedId(isExpanded ? null : mobileRowKey);
+                        }}
+                      >
                         {isExpanded ? (
                           <ChevronUp size={18} strokeWidth={2.8} />
                         ) : (
                           <ChevronRight size={18} strokeWidth={2.8} />
                         )}
-                      </span>
-                    </button>
+                      </button>
+                    </div>
 
                     {isExpanded && (
                       <div className={styles.mobileDetail}>

@@ -1,4 +1,64 @@
 /* GUTS-ESS Phase 2: Modal รายละเอียดข้อ 2 (แยกจากหน้าหลัก) */
+/* ตั้งค่าฟอนต์รวมไว้ด้านบน — ไม่กระทบ Modal หรือหน้าอื่น */
+/* previewBackdrop แยก Portal จาก Modal หลัก จึงต้องรับตัวแปรร่วมกัน */
+.siteModalBackdrop,
+.previewBackdrop {
+  /* ===== ขนาดฟอนต์: หัวข้อและชื่อจุดรักษาการณ์ ===== */
+  --plan-site-base-size: 14px;              /* ข้อความพื้นฐานของ Modal */
+  --plan-site-title-size: 16px;             /* หัวข้อ ข้อมูลจุดรักษาการณ์ */
+  --plan-site-close-size: 25px;             /* ปุ่ม X ปิดหน้าต่าง */
+  --plan-site-name-label-size: 14px;        /* แก้ไขชื่อจุดรักษาการณ์: */
+  --plan-site-name-input-size: 16px;        /* ชื่อจุดรักษาการณ์ในช่องกรอก */
+
+  /* ===== ขนาดฟอนต์: สิทธิ์การเข้าพื้นที่ ===== */
+  --permission-legend-size: 14px;           /* การได้รับอนุญาตเข้าพื้นที่ตรวจหน่วยงาน */
+  --plan-site-permission-option-size: 13px; /* ข้อความตัวเลือกสิทธิ์ทั้ง 3 ข้อ */
+
+  /* ===== ขนาดฟอนต์: กำลังพลและตาราง ===== */
+  --plan-site-section-size: 14px;           /* หัวข้อแถบ กำลังพล จุดรักษาการณ์ */
+  --plan-site-add-size: 13px;               /* + กดเพิ่มข้อมูล */
+  --plan-site-table-head-size: 12px;        /* หัวตาราง ลำดับ/ข้อมูลกำลังพล/รูปภาพ/ดำเนินการ */
+  --plan-site-table-body-size: 13px;        /* ข้อมูลในตารางทั่วไปและลำดับ */
+  --plan-site-staff-name-size: 13px;        /* ชื่อพนักงาน รปภ. */
+  --plan-site-staff-position-size: 12px;    /* ตำแหน่งพนักงาน */
+  --plan-site-staff-detail-size: 12px;      /* รายละเอียดพนักงาน/หมายเหตุ */
+  --plan-site-photo-link-size: 12px;        /* แนบรูป/ถ่ายใหม่ */
+  --plan-site-table-action-size: 13px;      /* แก้ไข/ลบ */
+  --plan-site-photo-note-size: 12px;        /* ข้อความเตือนให้ถ่ายรูปจากหน้างาน */
+
+  /* ===== ขนาดฟอนต์: ปุ่ม ข้อความสถานะ และภาพขยาย ===== */
+  --plan-site-button-size: 17px;            /* ปุ่มย้อนกลับ/ปุ่มหลัก */
+  --plan-site-status-size: 13px;            /* ข้อความสถานะการบันทึก */
+  --plan-site-preview-close-size: 26px;     /* ปุ่ม X บนภาพขยาย */
+
+  /* ===== ขนาดฟอนต์บนหน้าจอเล็ก (ไม่เกิน 360px) ===== */
+  --plan-site-small-table-head-size: 11px;
+  --plan-site-small-staff-name-size: 12px;
+  --plan-site-small-photo-link-size: 11px;
+  --plan-site-small-section-size: 13px;
+  --plan-site-small-table-body-size: 12px;
+
+  /* ===== น้ำหนักฟอนต์: 400 ปกติ / 500 กึ่งหนา / 700 หนา ===== */
+  --plan-site-base-weight: 400;
+  --plan-site-title-weight: 700;
+  --plan-site-name-label-weight: 400;
+  --plan-site-name-input-weight: 400;
+  --permission-legend-weight: 400;          /* หัวข้อนี้ไม่เป็นตัวหนา */
+  --plan-site-permission-option-weight: 400;
+  --plan-site-section-weight: 700;
+  --plan-site-add-weight: 700;
+  --plan-site-table-head-weight: 700;
+  --plan-site-table-body-weight: 400;
+  --plan-site-staff-name-weight: 700;
+  --plan-site-staff-position-weight: 400;
+  --plan-site-staff-detail-weight: 400;
+  --plan-site-photo-link-weight: 700;
+  --plan-site-table-action-weight: 400;
+  --plan-site-photo-note-weight: 400;
+  --plan-site-button-weight: 700;
+  --plan-site-status-weight: 400;
+}
+
 .siteModalBackdrop {
   --plan-blue: #004a70;
   --plan-red: #c00000;
@@ -25,7 +85,8 @@
   box-shadow: 0 16px 50px rgb(0 0 0 / 25%);
   color: #1a242c;
   font-family: inherit;
-  font-size: 14px;
+  font-size: var(--plan-site-base-size);
+  font-weight: var(--plan-site-base-weight);
 }
 .siteModalDialog:focus { outline: none; }
 .siteModalHeader {
@@ -38,7 +99,7 @@
   background: var(--plan-blue, #004a70);
   color: #fff;
 }
-.siteModalTitle { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 700; }
+.siteModalTitle { margin: 0; font-size: var(--plan-site-title-size); line-height: 1.4; font-weight: var(--plan-site-title-weight); }
 .siteModalClose {
   display: grid;
   place-items: center;
@@ -50,7 +111,7 @@
   background: rgb(255 255 255 / 12%);
   color: #fff;
   font: inherit;
-  font-size: 25px;
+  font-size: var(--plan-site-close-size);
   cursor: pointer;
 }
 .siteModalBody {
@@ -87,26 +148,28 @@
   padding: 7px 2px;
   border: 1px solid var(--plan-border);
   background: #edf2f6;
-  font-size: 12px;
+  font-size: var(--plan-site-table-head-size);
+  font-weight: var(--plan-site-table-head-weight);
   text-align: center;
   overflow-wrap: anywhere;
 }
-.staffingNumberColumn { width: 11%; }
-.staffingInfoColumn { width: 33%; }
+.staffingNumberColumn { width: 10%; }
+.staffingInfoColumn { width: 43%; }
 .staffingPreviewColumn { width: 14%; }
-.staffingAttachColumn { width: 18%; }
-.staffingEditColumn { width: 13%; }
-.staffingDeleteColumn { width: 11%; }
+.staffingAttachColumn { width: 13%; }
+.staffingEditColumn { width: 11%; }
+.staffingDeleteColumn { width: 9%; }
 .staffingTable .rowNumber, .staffingTable .actionCell { width: auto; }
 .staffingPerson { min-width: 0; }
-.staffingName { font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
-.staffingPosition { margin-top: 3px; color: #435b6a; font-size: 12px; overflow-wrap: anywhere; }
+.staffingName { font-size: var(--plan-site-staff-name-size); font-weight: var(--plan-site-staff-name-weight); overflow-wrap: anywhere; }
+.staffingPosition { margin-top: 3px; color: #435b6a; font-size: var(--plan-site-staff-position-size); font-weight: var(--plan-site-staff-position-weight); overflow-wrap: anywhere; }
 .staffingSummary {
   margin-top: 4px;
   padding: 5px;
   border-radius: 4px;
   background: #f2f6fa;
-  font-size: 12px;
+  font-size: var(--plan-site-staff-detail-size);
+  font-weight: var(--plan-site-staff-detail-weight);
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -117,8 +180,8 @@
   background: transparent;
   color: #174fce;
   font: inherit;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--plan-site-photo-link-size);
+  font-weight: var(--plan-site-photo-link-weight);
   text-decoration: underline;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -138,19 +201,20 @@
 .photoNote {
   margin: 0;
   padding: 9px 8px;
-  color: #566e7d;
+  color: #c00000;
   background: #f8fbfe;
   border-top: 1px solid #cfdde6;
-  font-size: 12px;
+  font-size: var(--plan-site-photo-note-size);
+  font-weight: var(--plan-site-photo-note-weight);
   line-height: 1.5;
 }
 @media (max-width: 360px) {
-  .staffingTable th { font-size: 11px; }
-  .staffingName { font-size: 12px; }
-  .photoLink { font-size: 11px; }
+  .staffingTable th { font-size: var(--plan-site-small-table-head-size); }
+  .staffingName { font-size: var(--plan-site-small-staff-name-size); }
+  .photoLink { font-size: var(--plan-site-small-photo-link-size); }
 }
 
-.formCard { width: 100%; border: 1px solid var(--plan-border); background: #fff; }
+/* ไม่มีการ์ดหุ้มส่วนตรวจสอบกำลังพล: แสดงเฉพาะหัวข้อและตาราง */
 .section + .section { border-top: 1px solid var(--plan-border); }
 .sectionHeader {
   appearance: none;
@@ -166,8 +230,8 @@
   color: #fff;
   text-align: left;
   font: inherit;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: var(--plan-site-section-size);
+  font-weight: var(--plan-site-section-weight);
   cursor: pointer;
 }
 .redHeader { background: var(--plan-red); }
@@ -178,30 +242,160 @@
   width: 100%; min-height: 38px;
   border: 0; border-bottom: 1px solid var(--plan-border);
   background: #f8fafc; color: #1550cf;
-  font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+  font: inherit; font-size: var(--plan-site-add-size); font-weight: var(--plan-site-add-weight); cursor: pointer;
 }
-.detailTable { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.detailTable { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--plan-site-table-body-size); font-weight: var(--plan-site-table-body-weight); }
 .detailTable td { border: 1px solid var(--plan-border); padding: 8px 5px; overflow-wrap: anywhere; vertical-align: middle; }
 .rowNumber { width: 47px; text-align: center; white-space: nowrap; }
 .actionCell { width: 48px; padding: 3px 2px !important; text-align: center; }
 .editLink, .deleteLink {
   border: 0; padding: 4px 1px; background: transparent;
-  font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer;
+  font: inherit; font-size: var(--plan-site-table-action-size); font-weight: var(--plan-site-table-action-weight); text-decoration: underline; cursor: pointer;
 }
 .editLink { color: #174fce; }
 .deleteLink { color: #c42020; }
 .primaryButton, .backButton {
   width: 100%; min-height: 44px; border: 1px solid #fff; border-radius: 24px;
-  color: #fff; font: inherit; font-size: 17px; font-weight: 700; cursor: pointer;
+  color: #fff; font: inherit; font-size: var(--plan-site-button-size); font-weight: var(--plan-site-button-weight); cursor: pointer;
 }
 .primaryButton { background: #00557e; }
 .backButton { background: #050505; }
 .primaryButton:disabled, .backButton:disabled { opacity: .65; cursor: wait; }
-.status { margin-top: 10px; padding: 9px 12px; border: 1px solid #b6cfe0; background: #f0f8ff; font-size: 13px; line-height: 1.6; }
+.status { margin-top: 10px; padding: 9px 12px; border: 1px solid #b6cfe0; background: #f0f8ff; font-size: var(--plan-site-status-size); font-weight: var(--plan-site-status-weight); line-height: 1.6; }
 @media (max-width: 360px) {
-  .sectionHeader { font-size: 13px; }
-  .detailTable { font-size: 12px; }
+  .sectionHeader { font-size: var(--plan-site-small-section-size); }
+  .detailTable { font-size: var(--plan-site-small-table-body-size); }
   .detailTable td { padding: 6px 3px; }
   .rowNumber { width: 39px; }
   .actionCell { width: 42px; }
 }
+
+/* สิทธิ์การเข้าพื้นที่: อยู่ก่อนตารางกำลังพล */
+.permissionFieldset {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.permissionLegend {
+  padding: 0 4px;
+  color: #0c2940;
+  font-size: var(--permission-legend-size);
+  font-weight: var(--permission-legend-weight);
+}
+.permissionOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 7px 0;
+  font-size: var(--plan-site-permission-option-size);
+  font-weight: var(--plan-site-permission-option-weight);
+  line-height: 1.5;
+  cursor: pointer;
+}
+.permissionOption input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: #00557e;
+}
+.permissionFieldset:disabled .permissionOption { cursor: default; opacity: .65; }
+
+/* คลิกรูปย่อเพื่อดูรูปขนาดใหญ่ โดยไม่เปิดกล้อง */
+.thumbnailButton {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.thumbnailButton:disabled { cursor: default; }
+.thumbnailButton:focus-visible { outline: 2px solid #00557e; outline-offset: 2px; }
+.previewBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 82%);
+}
+.previewDialog {
+  position: relative;
+  width: min(100%, 780px);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.previewImage {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 64px);
+  border-radius: 6px;
+  object-fit: contain;
+}
+.previewClose {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 65%);
+  color: #fff;
+  font-size: var(--plan-site-preview-close-size);
+  cursor: pointer;
+}
+.previewClose:focus-visible { outline: 3px solid #ffbf47; outline-offset: 2px; }
+
+
+/* ชื่อจุดรักษาการณ์: กรอกแก้ไขได้ทันทีจากหน้ารายละเอียด */
+.siteNameEditArea {
+  min-width: 0;
+  margin-bottom: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.siteNameEditLabel {
+  display: block;
+  margin-bottom: 6px;
+  color: #172b3b;
+  font-size: var(--plan-site-name-label-size);
+  font-weight: var(--plan-site-name-label-weight);
+}
+.siteNameEditInput {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #a6becf;
+  border-radius: 7px;
+  background: #fff;
+  color: #172b3b;
+  font: inherit;
+  font-size: var(--plan-site-name-input-size);
+  font-weight: var(--plan-site-name-input-weight);
+}
+.siteNameEditInput:focus-visible {
+  outline: 2px solid #f0b943;
+  outline-offset: 2px;
+}
+.siteNameEditInput:disabled { opacity: .65; cursor: not-allowed; }
+
+/* สีข้อความของตัวเลือกสิทธิ์เข้าพื้นที่ */
+.permissionAllowed { color: #16803c; }
+.permissionDenied { color: #c00000; }
+.permissionAllowed input { accent-color: #16803c; }
+.permissionDenied input { accent-color: #c00000; }

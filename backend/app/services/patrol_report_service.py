@@ -836,6 +836,7 @@ def _filter_planned_rows_by_rule_state(
     - รองรับ in_progress และ Assignment ลูกตรวจแทน pending ที่ข้ามวัน
     - ถ้ามีงานเปิดอยู่ในรอบ ให้ซ่อน pending ปกติของรอบเดียวกัน
     - ถ้ารอบปิดแล้ว ให้ซ่อน pending ที่เหลือ แต่คง completed ในช่วงรายงาน
+    - WEEKLY แยกสถานะตามวันที่และผลัด; EXACT/FLEXIBLE ใช้สถานะร่วมข้ามผลัด
 
     ฟังก์ชันนี้อ่าน parent/run state แบบ batch และไม่สร้าง Assignment ใหม่
     """
@@ -896,12 +897,15 @@ def _filter_planned_rows_by_rule_state(
             ca.schedule_rule_run_id,
             ca.assignment_id,
             ca.work_date,
+            csi.shift_id,
             ca.parent_assignment_id,
             ca.recheck_reason,
             ca.assignment_status,
             ca.started_at,
             ca.completed_at
         FROM checkpoint_assignment AS ca
+        LEFT JOIN checkpoint_schedule_item AS csi
+            ON csi.schedule_item_id = ca.schedule_item_id
         WHERE ca.schedule_rule_run_id IN :rule_run_ids
           AND ca.work_date <= :report_end
           AND COALESCE(ca.mark_flag, 0) = 0
@@ -967,10 +971,10 @@ def _filter_planned_rows_by_rule_state(
         )
 
     open_assignment_ids_by_period: dict[
-        tuple[int, date, date],
+        tuple[int, date, date, int | None],
         set[int],
     ] = {}
-    completed_period_keys: set[tuple[int, date, date]] = set()
+    completed_period_keys: set[tuple[int, date, date, int | None]] = set()
 
     for state_row in state_rows:
         rule_run_id = _to_optional_positive_int(
@@ -995,6 +999,7 @@ def _filter_planned_rows_by_rule_state(
                 state_workday,
             ),
             rule_run_context=rule_run_contexts.get(rule_run_id),
+            shift_id=_to_optional_positive_int(state_row.get("shift_id")),
         )
 
         state_status = str(
@@ -1116,6 +1121,9 @@ def _filter_planned_rows_by_rule_state(
                         row_workday,
                     ),
                     rule_run_context=rule_run_contexts.get(rule_run_id),
+                    shift_id=_to_optional_positive_int(
+                        row.get(PatrolReportConstants.COLUMN_SHIFT_ID),
+                    ),
                 )
             )
             open_assignment_ids = open_assignment_ids_by_period.get(

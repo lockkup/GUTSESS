@@ -1,4 +1,4 @@
-/* GUTS-ESS Phase 2 — RecorPlan: เพิ่ม/แก้ไขรายการข้อ 2–6 */
+/* GUTS-ESS Phase 2 — RecorPlan: เพิ่ม/แก้ไขรายการข้อความข้อ 3–6 */
 
 .backdrop {
   position: fixed;
@@ -15,8 +15,17 @@
 }
 
 .dialog {
-  width: min(100%, 460px);
-  max-height: 100%;
+  /* ตั้งค่าขนาดและฟอนต์ของ Modal ได้ที่นี่ */
+  --item-modal-width: 440px;
+  --item-modal-title-font: 17px;
+  --item-modal-heading-font: 15px;
+  --item-modal-label-font: 14px;
+  --item-modal-input-font: 16px;
+  --item-modal-button-font: 16px;
+  --item-modal-counter-font: 12px;
+
+  width: min(100%, var(--item-modal-width));
+  max-height: calc(100dvh - 32px);
   margin: auto;
   display: flex;
   flex-direction: column;
@@ -36,13 +45,22 @@
   justify-content: space-between;
   gap: 12px;
   padding: 13px 14px 13px 17px;
-  background: #004a70;
+  background: #c00000;
   color: #fff;
+}
+
+.yellowHeader {
+  background: #ffc107;
+  color: #202020;
+}
+.yellowHeader .closeButton {
+  border-color: rgb(0 0 0 / 30%);
+  color: #202020;
 }
 
 .title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--item-modal-title-font);
   font-weight: 700;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -80,15 +98,16 @@
 
 .description {
   margin: 0 0 3px;
-  color: #314a5e;
-  font-size: 14px;
+  color: #1a242c;
+  font-size: var(--item-modal-heading-font);
+  font-weight: 700;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .label {
   color: #173950;
-  font-size: 15px;
+  font-size: var(--item-modal-label-font);
   font-weight: 700;
   line-height: 1.5;
 }
@@ -99,7 +118,9 @@
 
 .textarea {
   width: 100%;
-  min-height: 116px;
+  box-sizing: border-box;
+  min-height: 80px;
+  height: 80px;
   max-height: 45vh;
   padding: 11px 12px;
   border: 1px solid #9eb6c7;
@@ -108,7 +129,7 @@
   background: #fff;
   color: #1b2e3d;
   font: inherit;
-  font-size: 16px;
+  font-size: var(--item-modal-input-font);
   line-height: 1.6;
   resize: vertical;
 }
@@ -130,7 +151,7 @@
 .charCount {
   margin-top: -5px;
   color: #647586;
-  font-size: 12px;
+  font-size: var(--item-modal-counter-font);
   line-height: 1.4;
   text-align: right;
 }
@@ -161,7 +182,7 @@
   border-radius: 8px;
   color: #fff;
   font: inherit;
-  font-size: 16px;
+  font-size: var(--item-modal-button-font);
   font-weight: 700;
   line-height: 1.35;
   cursor: pointer;
@@ -200,39 +221,31 @@
 
 @media (max-width: 480px) {
   .backdrop {
-    align-items: flex-end;
-    padding: 0;
+    align-items: center;
+    justify-content: center;
+    padding: max(12px, env(safe-area-inset-top)) 12px
+      max(12px, env(safe-area-inset-bottom));
   }
 
   .dialog {
     width: 100%;
-    max-height: calc(100dvh - env(safe-area-inset-top) - 8px);
-    margin: auto 0 0;
-    border-radius: 14px 14px 0 0;
-    border-bottom: 0;
+    max-height: calc(100dvh - 24px);
+    margin: auto;
+    border-radius: 12px;
   }
 
   .header {
-    padding: 13px 14px;
+    padding: 12px 14px;
   }
 
   .form {
-    padding: 15px 14px max(18px, env(safe-area-inset-bottom));
+    padding: 14px;
   }
 }
 
 @media (max-width: 340px) {
-  .title {
-    font-size: 16px;
-  }
-
   .actions {
     gap: 8px;
-  }
-
-  .cancelButton,
-  .saveButton {
-    font-size: 15px;
   }
 }
 

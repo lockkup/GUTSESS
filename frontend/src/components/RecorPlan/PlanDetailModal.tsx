@@ -1,18 +1,37 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import CameraModal from "@/components/CameraModal";
+import type { SiteAccessPermission } from "./PlanSiteDetailModal";
+import PlannedReportValidationModal from "./PlannedValidationModal";
+import { guardsService } from "@/services/guards.service";
 import styles from "./PlanDetailModal.module.css";
 
+const isSixDigitEmployeeCode = (code: string): boolean => /^[0-9]{6}$/.test(code);
+
 /** กลุ่มรายละเอียดภายในจุดรักษาการณ์ของ RecorPlan */
+
 export type PlanDetailType = "appearance" | "staffing" | "note";
 
 /** รูปภาพที่ส่งกลับเป็นรูปที่เพิ่งถ่ายในรอบนี้เท่านั้น */
+
 export type PlanDetailModalValue = {
   detail: string;
   staffName: string;
+  /** รหัสพนักงานในรายการกำลังพล */
+  employeeCode: string;
+  /** การแต่งกายที่ไม่ถูกระเบียบ (แยกจากหมายเหตุ) */
+  appearanceIssue: string;
   namePrefix?: string;
   position: string;
   imageDataUrl: string | null;
+};
+
+/** ข้อมูลพนักงานที่ค้นพบจากฐานข้อมูล ESS ผ่าน API ของหน้าหลัก */
+
+export type PlanEmployeeSearchResult = {
+  staffName: string;
+  namePrefix?: string;
+  position?: string;
 };
 
 export type PlanDetailModalProps = {
@@ -27,13 +46,17 @@ export type PlanDetailModalProps = {
   /** ชื่อหัวข้อจากหน้าหลัก; ไม่ระบุจะใช้ชื่อมาตรฐานตาม detailType */
   sectionTitle?: string;
   editing?: boolean;
-  /** ค่าเดิมเฉพาะข้อความ: ไม่รับ/ไม่แสดงรูปภาพเก่าจาก Backend */
-  initialValue?: Partial<Omit<PlanDetailModalValue, "imageDataUrl">> | null;
+  /** ค่าเดิมของรายการที่กำลังแก้ไข (รวมรูปที่ถ่ายไว้ใน draft ของรายงานนี้) */
+  initialValue?: Partial<PlanDetailModalValue> | null;
   disabled?: boolean;
   /** เปิดใช้เมื่อรายการนั้นบังคับให้ต้องถ่ายรูปใหม่ */
   requireNewPhoto?: boolean;
+  /** สิทธิ์จุดรักษาการณ์: ใช้ซ่อนรูปเดิมและปิดกล้องเฉพาะกำลังพล */
+  siteAccessPermission?: SiteAccessPermission | null;
   maxLength?: number;
   onClose: () => void;
+  /** คง prop เดิมเพื่อความเข้ากันได้; การค้นหาใน Modal นี้อ่านจาก guards โดยตรง */
+  onSearchEmployee?: (employeeCode: string) => Promise<PlanEmployeeSearchResult | null>;
   /** ส่งค่ากลับหน้าหลักให้เป็นผู้จัดการ state และบันทึกผ่าน API */
   onSave: (value: PlanDetailModalValue) => void | Promise<void>;
 };
@@ -43,9 +66,10 @@ export type PlanDetailModalProps = {
  * - appearance: ระบุการแต่งกายที่ไม่ถูกระเบียบ
  * - staffing: ระบุชื่อ ตำแหน่ง และรายละเอียดกำลังพล
  * - note: กรอกรายการข้อความของหัวข้อ 3–6 โดยไม่แสดงช่องรูป/ชื่อพนักงาน
- * - ใช้ CameraModal เดิม; รูปต้องถ่ายใหม่ ไม่ใช้รูปเก่าแทน
- * - ไม่เรียก Backend และไม่สร้างข้อมูลตัวอย่างเอง
+ * - ใช้ CameraModal เดิม; แสดงรูปที่ถ่ายไว้ใน draft เฉพาะตอนแก้ไข แต่ไม่ใช้รูปจากรายงานเก่า
+ * - ข้อมูลพนักงานแสดงจากผลค้นหา ESS เท่านั้น ไม่ให้กรอกชื่อ/ตำแหน่งเอง
  */
+
 export default function PlanDetailModal({
   open,
   detailType,
@@ -57,48 +81,91 @@ export default function PlanDetailModal({
   initialValue = null,
   disabled = false,
   requireNewPhoto = false,
+  siteAccessPermission = null,
   maxLength = 1000,
   onClose,
   onSave,
 }: PlanDetailModalProps) {
+
   const initialDetail = initialValue?.detail ?? "";
   const initialStaffName = initialValue?.staffName ?? "";
   const initialNamePrefix = initialValue?.namePrefix ?? "";
   const initialPosition = initialValue?.position ?? "";
+  const initialEmployeeCode = (initialValue?.employeeCode ?? "").replace(/[^0-9]/g, "").slice(0, 6);
+  const initialAppearanceIssue = initialValue?.appearanceIssue ?? "";
 
   const [detail, setDetail] = useState(initialDetail);
   const [staffName, setStaffName] = useState(initialStaffName);
   const [namePrefix, setNamePrefix] = useState(initialNamePrefix);
   const [position, setPosition] = useState(initialPosition);
+  const [employeeCode, setEmployeeCode] = useState(initialEmployeeCode);
+  const [appearanceIssue, setAppearanceIssue] = useState(initialAppearanceIssue);
+  const [searchingEmployee, setSearchingEmployee] = useState(false);
+  const [searchMessage, setSearchMessage] = useState("");
+  const [notFoundEmployeeCode, setNotFoundEmployeeCode] = useState("");
+  const [employeeAlert, setEmployeeAlert] = useState("");
+
+  // รายการเดิมที่มีรหัสและชื่อแล้ว ยังแก้ไขรายละเอียดอื่นได้โดยไม่ทำข้อมูลเดิมหาย
+  const [verifiedEmployeeCode, setVerifiedEmployeeCode] = useState(
+    editing && initialEmployeeCode.trim() && initialStaffName.trim() ? initialEmployeeCode.trim() : "",
+  );
+
+  // ป้องกันผลค้นหาเก่ากลับมาทับข้อมูลหลังผู้ใช้เปลี่ยนรหัสหรือปิดฟอร์ม
+  const searchRequestIdRef = useRef(0);
+
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   const dialogRef = useRef<HTMLDivElement>(null);
-  const staffInputRef = useRef<HTMLInputElement>(null);
+  const employeeCodeInputRef = useRef<HTMLInputElement>(null);
   const detailInputRef = useRef<HTMLTextAreaElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const descriptionId = useId();
   const errorId = useId();
+
   const busy = saving || disabled;
   const isStaffing = detailType === "staffing";
+  const photographyProhibited = isStaffing && (
+    siteAccessPermission === "allow-entry-no-photo" ||
+    siteAccessPermission === "deny-entry-photo"
+  );
   const isAppearance = detailType === "appearance";
   const isNote = detailType === "note";
   const headerStyle = headerColor ?? (isStaffing ? "blue" : "red");
 
+  // รูปนี้มีไว้แสดงในหน้าแก้ไขเท่านั้น ไม่ถือเป็นรูปที่ถ่ายใหม่ในครั้งนี้
+
+  const existingPhotoDataUrl = editing && isStaffing ? (initialValue?.imageDataUrl ?? null) : null;
+  const displayedPhotoDataUrl = photographyProhibited ? null : (imageDataUrl ?? existingPhotoDataUrl);
+
   useEffect(() => {
+    if (photographyProhibited && cameraOpen) setCameraOpen(false);
+  }, [photographyProhibited, cameraOpen]);
+
+  useEffect(() => {
+    searchRequestIdRef.current += 1;
     if (!open) return;
     setDetail(initialDetail);
     setStaffName(initialStaffName);
     setNamePrefix(initialNamePrefix);
     setPosition(initialPosition);
-    setImageDataUrl(null); // ห้ามนำรูปเก่ามาเป็นรูปถ่ายใหม่
+    setEmployeeCode(initialEmployeeCode);
+    setAppearanceIssue(initialAppearanceIssue);
+    setSearchingEmployee(false);
+    setSearchMessage("");
+    setNotFoundEmployeeCode("");
+    setEmployeeAlert("");
+    setVerifiedEmployeeCode(
+      editing && initialEmployeeCode.trim() && initialStaffName.trim() ? initialEmployeeCode.trim() : "",
+    );
+    setImageDataUrl(null); // เริ่มโดยยังไม่มีรูปใหม่; รูปเดิมแสดงจาก initialValue โดยไม่แก้ไข
     setError("");
     setSaving(false);
     setCameraOpen(false);
-  }, [open, detailType, initialDetail, initialStaffName, initialNamePrefix, initialPosition]);
+  }, [open, detailType, editing, initialDetail, initialStaffName, initialNamePrefix, initialPosition, initialEmployeeCode, initialAppearanceIssue]);
 
   useEffect(() => {
     if (!open) return;
@@ -108,7 +175,6 @@ export default function PlanDetailModal({
         : null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-
     return () => {
       document.body.style.overflow = previousOverflow;
       previouslyFocusedRef.current?.focus();
@@ -117,7 +183,7 @@ export default function PlanDetailModal({
 
   useEffect(() => {
     if (open && !cameraOpen) {
-      (isStaffing ? staffInputRef.current : detailInputRef.current)?.focus();
+      (isStaffing ? employeeCodeInputRef.current : detailInputRef.current)?.focus();
     }
   }, [open, cameraOpen, detailType]);
 
@@ -126,20 +192,78 @@ export default function PlanDetailModal({
     function handleEscape(event: globalThis.KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        // ขณะมี Modal แจ้งเตือน ให้ PlannedValidationModal จัดการ Escape เอง
+        if (!employeeAlert) onClose();
       }
     }
     document.addEventListener("keydown", handleEscape);
     return () => document.removeEventListener("keydown", handleEscape);
-  }, [open, cameraOpen, busy, onClose]);
-
+  }, [open, cameraOpen, busy, onClose, employeeAlert]);
   if (!open) return null;
 
   const title = sectionTitle?.trim() ||
     (isStaffing ? "กำลังพลประจำจุดรักษาการณ์" : isNote ? "รายละเอียดรายงาน" : "การแต่งกาย (ไม่ถูกระเบียบที่กำหนด)");
 
+  // ข้อ 3–6: หัวข้อสั้นในแถบสี และชื่อหัวข้อจริงอยู่ในเนื้อหาฟอร์ม
+  const noteSectionNo = isNote
+    ? (itemNumber?.match(/^([2-6])(?:\.|$)/)?.[1] ?? title.match(/^([2-6])\s*\./)?.[1])
+    : undefined;
+  const noteSectionTitle = isNote ? title.replace(/^[2-6]\s*\.\s*/, "") : "";
+  const compactModal = isAppearance || isNote;
+
+  async function handleEmployeeSearch() {
+    const code = employeeCode.trim();
+    // รหัส 1–5 หลัก: แจ้งเตือนด้วย Modal เดิม ไม่เรียก Backend
+    if (!isSixDigitEmployeeCode(code)) {
+      if (code.length >= 1 && code.length <= 5) {
+        setEmployeeAlert("กรุณาระบุรหัสพนักงาน 6 หลัก");
+      } else {
+        employeeCodeInputRef.current?.focus();
+      }
+      return;
+    }
+    const requestId = ++searchRequestIdRef.current;
+    setVerifiedEmployeeCode("");
+    setNotFoundEmployeeCode("");
+    setStaffName("");
+    setNamePrefix("");
+    setPosition("");
+    setError("");
+    setSearchingEmployee(true);
+    setSearchMessage("");
+    try {
+      // ค้นหาพนักงานจากตาราง guards เท่านั้น ไม่เกี่ยวกับ Lookup รายงานเก่า
+      const guard = await guardsService.getGuardById(code);
+      if (requestId !== searchRequestIdRef.current) return;
+      if (!guard?.full_name?.trim()) {
+        setNotFoundEmployeeCode(code);
+        setEmployeeAlert("ไม่พบข้อมูลพนักงาน");
+        return;
+      }
+      setStaffName(guard.full_name.trim());
+      setNamePrefix(guard.name_prefix?.trim() ?? "");
+      setPosition(guard.position_name?.trim() ?? "");
+      setVerifiedEmployeeCode(code);
+    } catch (searchError) {
+      if (requestId !== searchRequestIdRef.current) return;
+      // 404 ของข้อมูลพนักงานถูกแปลงเป็น null ใน guardsService แล้ว;
+      // ข้อผิดพลาด Backend/Network ต้องแสดงจริง ไม่ตีความว่าไม่พบพนักงาน
+      setSearchMessage(
+        searchError instanceof Error && searchError.message
+          ? searchError.message
+          : "ค้นหาข้อมูลพนักงานไม่สำเร็จ",
+      );
+    } finally {
+      if (requestId === searchRequestIdRef.current) setSearchingEmployee(false);
+    }
+  }
+
   function handleClose() {
-    if (!busy && !cameraOpen) onClose();
+    if (!busy && !cameraOpen && !employeeAlert) onClose();
+  }
+
+  function closeEmployeeAlert() {
+    setEmployeeAlert("");
   }
 
   function handleKeyboardTrap(event: KeyboardEvent<HTMLDivElement>) {
@@ -161,31 +285,40 @@ export default function PlanDetailModal({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || cameraOpen) return;
-
+    if (busy || cameraOpen || searchingEmployee || employeeAlert) return;
     const cleanDetail = detail.trim();
     const cleanStaffName = staffName.trim();
     const cleanPosition = position.trim();
-
-    if (isStaffing ? !cleanStaffName : !cleanDetail) {
-      setError(isStaffing ? "กรุณาระบุชื่อ-นามสกุล" : "กรุณาระบุรายละเอียด");
-      (isStaffing ? staffInputRef.current : detailInputRef.current)?.focus();
+    if (isStaffing && !isSixDigitEmployeeCode(employeeCode)) {
+      employeeCodeInputRef.current?.focus();
       return;
     }
-    if (isStaffing && requireNewPhoto && !imageDataUrl) {
+    if (isStaffing && (verifiedEmployeeCode !== employeeCode.trim() || !cleanStaffName)) {
+      setEmployeeAlert(notFoundEmployeeCode === employeeCode.trim()
+        ? "ไม่พบข้อมูลพนักงาน"
+        : "กรุณาค้นหาข้อมูลพนักงานก่อนบันทึก");
+      return;
+    }
+    if (!isStaffing && !cleanDetail) {
+      setError("กรุณาระบุรายละเอียด");
+      detailInputRef.current?.focus();
+      return;
+    }
+    if (isStaffing && !photographyProhibited && requireNewPhoto && !imageDataUrl) {
       setError("กรุณาถ่ายรูปใหม่ก่อนบันทึก");
       return;
     }
-
     setError("");
     setSaving(true);
     try {
       await onSave({
         detail: cleanDetail,
         staffName: isStaffing ? cleanStaffName : "",
+        employeeCode: isStaffing ? employeeCode.trim() : "",
+        appearanceIssue: isStaffing ? appearanceIssue.trim() : "",
         namePrefix: isStaffing ? namePrefix : "",
         position: isStaffing ? cleanPosition : "",
-        imageDataUrl,
+        imageDataUrl: isStaffing && !photographyProhibited ? imageDataUrl : null,
       });
       onClose();
     } catch (saveError) {
@@ -203,7 +336,7 @@ export default function PlanDetailModal({
     <>
       {!cameraOpen && (
         <div
-          className={`${styles.backdrop} ${isAppearance ? styles.compactBackdrop : ""}`}
+          className={`${styles.backdrop} ${isNote ? styles.noteBackdrop : compactModal ? styles.compactBackdrop : ""}`}
           role="presentation"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) handleClose();
@@ -211,16 +344,21 @@ export default function PlanDetailModal({
         >
           <div
             ref={dialogRef}
-            className={`${styles.dialog} ${isAppearance ? styles.compactDialog : ""}`}
+            className={`${styles.dialog} ${isNote ? styles.noteDialog : compactModal ? styles.compactDialog : ""}`}
             role="dialog"
             aria-modal="true"
+            aria-hidden={isStaffing && Boolean(employeeAlert)}
             aria-labelledby={titleId}
-            aria-describedby={descriptionId}
+            aria-describedby={isStaffing ? undefined : descriptionId}
             onKeyDown={handleKeyboardTrap}
           >
             <header className={`${styles.header} ${headerStyle === "red" ? styles.alertHeader : headerStyle === "yellow" ? styles.yellowHeader : ""}`}>
               <h2 id={titleId} className={styles.title}>
-                {editing ? "แก้ไขข้อมูล" : "เพิ่มข้อมูล"} — {title}
+                {isNote && noteSectionNo
+                  ? `${editing ? "แก้ไขข้อมูล" : "เพิ่มข้อมูล"} ข้อ ${noteSectionNo}`
+                  : isStaffing
+                    ? (editing ? "แก้ไขข้อมูล" : "เพิ่มข้อมูล")
+                    : `${editing ? "แก้ไขข้อมูล" : "เพิ่มข้อมูล"} — ${title}`}
               </h2>
               <button
                 type="button"
@@ -232,50 +370,87 @@ export default function PlanDetailModal({
                 ×
               </button>
             </header>
-
             <form className={styles.form} onSubmit={(event) => void handleSubmit(event)}>
-              {(siteName || itemNumber) && (
+              {isNote ? (
+                <p id={descriptionId} className={styles.noteDescription}>
+                  {noteSectionTitle}
+                </p>
+              ) : !isStaffing && (siteName || itemNumber) ? (
                 <p id={descriptionId} className={styles.context}>
                   {siteName && <><strong>จุดรักษาการณ์:</strong> {siteName}</>}
                   {itemNumber ? <span className={styles.itemNumber}>รายการ {itemNumber}</span> : null}
                 </p>
-              )}
-
+              ) : null}
               {isStaffing && (
                 <>
+                  <label className={styles.label} htmlFor={`${titleId}-employee-code`}>
+                    รหัสพนักงาน <span className={styles.required}>*</span>
+                  </label>
+                  <div className={styles.employeeSearchRow}>
+                    <input
+                      ref={employeeCodeInputRef}
+                      id={`${titleId}-employee-code`}
+                      className={styles.input}
+                      type="text"
+                      inputMode="numeric"
+                      value={employeeCode}
+                      maxLength={6}
+                      disabled={busy}
+                      autoComplete="off"
+                      onChange={(event) => {
+                        searchRequestIdRef.current += 1;
+                        setEmployeeCode(event.target.value.replace(/[^0-9]/g, "").slice(0, 6));
+                        setVerifiedEmployeeCode("");
+                        setNotFoundEmployeeCode("");
+                        setStaffName("");
+                        setNamePrefix("");
+                        setPosition("");
+                        setSearchingEmployee(false);
+                        setSearchMessage("");
+                        setError("");
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleEmployeeSearch();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className={styles.employeeSearchButton}
+                      disabled={busy || searchingEmployee}
+                      onClick={() => void handleEmployeeSearch()}
+                    >
+                      {searchingEmployee ? "กำลังค้นหา..." : "ค้นหา"}
+                    </button>
+                  </div>
+                  {searchMessage && <p className={styles.employeeSearchMessage} role="status">{searchMessage}</p>}
                   <label className={styles.label} htmlFor={`${titleId}-prefix`}>
                     คำนำหน้า
                   </label>
-                  <select
+                  <input
                     id={`${titleId}-prefix`}
                     className={styles.input}
+                    type="text"
                     value={namePrefix}
-                    disabled={busy}
-                    onChange={(event) => { setNamePrefix(event.target.value); setError(""); }}
-                  >
-                    <option value="">เลือกคำนำหน้า</option>
-                    <option value="นาย">นาย</option>
-                    <option value="นาง">นาง</option>
-                    <option value="นางสาว">นางสาว</option>
-                  </select>
-
+                    readOnly
+                    maxLength={20}
+                    placeholder="แสดงข้อมูลอัตโนมัติ"
+                  />
                   <label className={styles.label} htmlFor={`${titleId}-name`}>
                     ชื่อ-นามสกุล <span className={styles.required}>*</span>
                   </label>
                   <input
-                    ref={staffInputRef}
                     id={`${titleId}-name`}
                     className={styles.input}
                     type="text"
                     value={staffName}
-                    maxLength={150}
+                    maxLength={200}
                     autoComplete="off"
-                    required
-                    disabled={busy}
-                    placeholder="ชื่อและนามสกุล (ไม่ต้องใส่คำนำหน้า)"
-                    onChange={(event) => { setStaffName(event.target.value); setError(""); }}
+                    readOnly
+                    placeholder="แสดงข้อมูลอัตโนมัติ"
                   />
-
                   <label className={styles.label} htmlFor={`${titleId}-position`}>
                     ตำแหน่ง / หน้าที่
                   </label>
@@ -285,13 +460,28 @@ export default function PlanDetailModal({
                     type="text"
                     value={position}
                     maxLength={150}
-                    disabled={busy}
-                    placeholder="ระบุตำแหน่งหรือหน้าที่"
-                    onChange={(event) => { setPosition(event.target.value); setError(""); }}
+                    readOnly
+                    placeholder="แสดงข้อมูลอัตโนมัติ"
                   />
                 </>
               )}
-
+              {isStaffing && (
+                <>
+                  <label className={styles.label} htmlFor={`${titleId}-appearance-issue`}>
+                    การแต่งกาย (ไม่ถูกระเบียบที่กำหนด)
+                  </label>
+                  <textarea
+                    id={`${titleId}-appearance-issue`}
+                    className={styles.appearanceIssueInput}
+                    value={appearanceIssue}
+                    rows={2}
+                    maxLength={250}
+                    disabled={busy}
+                    placeholder="ระบุการแต่งกายที่ไม่ถูกระเบียบ (ถ้ามี)"
+                    onChange={(event) => { setAppearanceIssue(event.target.value); setError(""); }}
+                  />
+                </>
+              )}
               <label className={styles.label} htmlFor={`${titleId}-detail`}>
                 {isStaffing ? "ข้อมูลย่อ / หมายเหตุ" : isNote ? "รายละเอียด" : "รายละเอียดสิ่งที่พบ"}
                 {!isStaffing && <span className={styles.required}> *</span>}
@@ -299,9 +489,9 @@ export default function PlanDetailModal({
               <textarea
                 ref={detailInputRef}
                 id={`${titleId}-detail`}
-                className={styles.textarea}
+                className={`${styles.textarea} ${isNote ? styles.noteTextarea : ""}`}
                 value={detail}
-                rows={isAppearance ? 3 : 4}
+                rows={isAppearance || isNote ? 3 : 4}
                 maxLength={maxLength}
                 required={!isStaffing}
                 disabled={busy}
@@ -309,19 +499,33 @@ export default function PlanDetailModal({
                 onChange={(event) => { setDetail(event.target.value); setError(""); }}
               />
               <div className={styles.charCount}>{detail.length}/{maxLength} ตัวอักษร</div>
-
-              {isStaffing && <div className={styles.photoSection}>
+              {isStaffing && !photographyProhibited && <div className={styles.photoSection}>
                 <div className={styles.photoHeading}>
-                  รูปภาพที่ถ่ายใหม่ {requireNewPhoto ? <span className={styles.required}>*</span> : <span className={styles.optional}>(ถ้ามี)</span>}
+                  {imageDataUrl ? "รูปภาพที่ถ่ายใหม่" : existingPhotoDataUrl ? "รูปภาพที่ถ่ายไว้" : "รูปภาพที่ถ่ายใหม่"} {requireNewPhoto ? <span className={styles.required}>*</span> : <span className={styles.optional}>(ถ้ามี)</span>}
                 </div>
-                <p className={styles.photoHint}>ใช้กล้องถ่ายใหม่เท่านั้น ไม่ดึงรูปภาพจากรายงานเดิม</p>
-                {imageDataUrl ? (
+                <p className={styles.photoHint}>
+                  {existingPhotoDataUrl
+                    ? requireNewPhoto
+                      ? "รูปเดิมใช้สำหรับดูเท่านั้น กรุณาถ่ายรูปใหม่ก่อนบันทึก"
+                      : "แสดงรูปที่ถ่ายไว้สำหรับรายการนี้ หากต้องการเปลี่ยนให้ถ่ายรูปใหม่"
+                    : "ใช้กล้องถ่ายใหม่เท่านั้น ไม่ดึงรูปภาพจากรายงานเดิม"}
+                </p>
+                {displayedPhotoDataUrl ? (
                   <div className={styles.photoPreview}>
-                    <img src={imageDataUrl} alt="รูปภาพที่เพิ่งถ่าย" />
-                    <div className={styles.photoActions}>
-                      <button type="button" className={styles.cameraButton} disabled={busy} onClick={() => setCameraOpen(true)}>ถ่ายใหม่</button>
-                      <button type="button" className={styles.removeButton} disabled={busy} onClick={() => setImageDataUrl(null)}>นำรูปออก</button>
-                    </div>
+                    <img
+                      src={displayedPhotoDataUrl}
+                      alt={imageDataUrl ? "รูปภาพที่เพิ่งถ่าย" : "รูปภาพที่ถ่ายไว้ในรายการนี้"}
+                    />
+                    {imageDataUrl ? (
+                      <div className={styles.photoActions}>
+                        <button type="button" className={styles.cameraButton} disabled={busy} onClick={() => setCameraOpen(true)}>ถ่ายใหม่</button>
+                        <button type="button" className={styles.removeButton} disabled={busy} onClick={() => setImageDataUrl(null)}>นำรูปใหม่ออก</button>
+                      </div>
+                    ) : (
+                      <button type="button" className={styles.cameraButton} disabled={busy} onClick={() => setCameraOpen(true)}>
+                        ถ่ายรูปใหม่
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <button type="button" className={styles.cameraButton} disabled={busy} onClick={() => setCameraOpen(true)}>
@@ -329,14 +533,12 @@ export default function PlanDetailModal({
                   </button>
                 )}
               </div>}
-
               {error && <p id={errorId} className={styles.error} role="alert">{error}</p>}
-
               <div className={styles.actions}>
                 <button type="button" className={styles.cancelButton} onClick={handleClose} disabled={busy}>
                   ยกเลิก
                 </button>
-                <button type="submit" className={styles.saveButton} disabled={busy}>
+                <button type="submit" className={styles.saveButton} disabled={busy || searchingEmployee}>
                   {saving ? "กำลังบันทึก..." : "บันทึก"}
                 </button>
               </div>
@@ -344,11 +546,21 @@ export default function PlanDetailModal({
           </div>
         </div>
       )}
-
+      {isStaffing && !cameraOpen && (
+        <PlannedReportValidationModal
+          isOpen={Boolean(employeeAlert)}
+          onClose={closeEmployeeAlert}
+          message={employeeAlert}
+        />
+      )}
       {isStaffing && <CameraModal
-        open={cameraOpen}
+        open={cameraOpen && !photographyProhibited}
         onClose={() => setCameraOpen(false)}
         onCaptured={(dataUrl) => {
+          if (photographyProhibited) {
+            setCameraOpen(false);
+            return;
+          }
           if (!/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(dataUrl)) {
             setError("รูปภาพจากกล้องไม่ถูกต้อง กรุณาถ่ายใหม่");
             setCameraOpen(false);

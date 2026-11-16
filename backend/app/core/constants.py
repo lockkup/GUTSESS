@@ -1,5 +1,3 @@
-# app/core/constants.py
-
 from __future__ import annotations
 
 from typing import Final
@@ -46,27 +44,42 @@ class DBConstants:
         "%Y-%m-%dT%H:%M",
         "%Y-%m-%dT%H:%M:%S",
     )
+
     REMARK_LENGTH: Final[int] = 255
 
     TIME_RECORD_STATUS_CODE_LENGTH: Final[int] = 50
     TIME_RECORD_STATUS_TEXT_LENGTH: Final[int] = 100
 
-    # =========================
+    # ============================================================
     # Time Record Image
-    # =========================
+    # ============================================================
+
     TIME_RECORD_IMAGE_TYPE_LENGTH: Final[int] = 20
     TIME_RECORD_IMAGE_PATH_LENGTH: Final[int] = 500
 
     CHECKPOINT_CALL_IMAGE_TYPE: Final[str] = "checkpoint_call"
     CHECKPOINT_CALL_MAX_IMAGES: Final[int] = 3
 
-    # =========================
+    # ============================================================
     # Work Report
-    # =========================
+    # ============================================================
+
     WORK_REPORT_DOCUMENT_NO_LENGTH: Final[int] = 50
     WORK_REPORT_SIGNATURE_POSITION_LENGTH: Final[int] = 150
     WORK_REPORT_SIGNATURE_PATH_LENGTH: Final[int] = 500
     WORK_REPORT_ITEM_DETAIL_LENGTH: Final[int] = 500
+    WORK_REPORT_PLAN_SECTION_ITEM_LENGTH: Final[int] = 500
+    WORK_REPORT_PLAN_SECTION_NO_MIN: Final[int] = 1
+    WORK_REPORT_PLAN_SECTION_NO_MAX: Final[int] = 7
+    WORK_REPORT_PLAN_UNIT_LENGTH: Final[int] = 20
+    WORK_REPORT_PLAN_ITEM_NOTE_LENGTH: Final[int] = 1000
+    WORK_REPORT_PERSONNEL_NAME_PREFIX_LENGTH: Final[int] = 20
+    WORK_REPORT_PERSONNEL_FULL_NAME_LENGTH: Final[int] = 200
+    WORK_REPORT_PERSONNEL_POSITION_NAME_LENGTH: Final[int] = 150
+    WORK_REPORT_PERSONNEL_APPEARANCE_ISSUE_LENGTH: Final[int] = 500
+    WORK_REPORT_PERSONNEL_ITEM_NOTE_LENGTH: Final[int] = 250
+    WORK_REPORT_PERSONNEL_MAX_IMAGES: Final[int] = 5
+    WORK_REPORT_SITE_ACCESS_PERMISSION_LENGTH: Final[int] = 30
 
     FACE_REFERENCE_IMAGE_LENGTH: Final[int] = 255
     FACE_EMBEDDING_DIMENSION: Final[int] = 128
@@ -82,20 +95,15 @@ class DBConstants:
     CHECKPOINT_ASSIGNMENT_CHANGE_ACTION_LENGTH: Final[int] = 50
     CHECKPOINT_CONTACT_PHONE_LENGTH: Final[int] = 30
 
-    # =========================
+    # ============================================================
     # Report Export Job
-    # =========================
+    # ============================================================
+
     # ตัวอย่าง: patrol_report
     REPORT_EXPORT_TYPE_LENGTH: Final[int] = 50
 
     # ตัวอย่าง: guts_ess.patrol_report.production
     REPORT_EXPORT_QUEUE_KEY_LENGTH: Final[int] = 100
-
-    # queued / processing / completed / failed / cancelled / expired
-    REPORT_EXPORT_JOB_STATUS_LENGTH: Final[int] = 20
-
-    # ตัวอย่าง: patrol_report
-    REPORT_EXPORT_TYPE_LENGTH: Final[int] = 50
 
     # queued / processing / completed / failed / cancelled / expired
     REPORT_EXPORT_JOB_STATUS_LENGTH: Final[int] = 20
@@ -118,6 +126,7 @@ class DBConstants:
     DEFAULT_GRACE_METER: Final[int] = 0
 
     UNSIGNED_SMALLINT_MAX: Final[int] = 65535
+    UNSIGNED_INT_MAX: Final[int] = 4_294_967_295
 
 
 class PatrolReportConstants:

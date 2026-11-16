@@ -1,3 +1,4 @@
+
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -45,6 +46,10 @@ class WorkReport(Base):
             "is_active",
             "mark_flag",
         ),
+        Index(
+            "fk_work_report_guard_shift",
+            "guard_shift_id",
+        ),
     )
 
     work_report_id: Mapped[int] = mapped_column(
@@ -57,6 +62,35 @@ class WorkReport(Base):
         Integer,
         ForeignKey("time_record.time_record_id"),
         nullable=False,
+    )
+
+    # ============================================================
+    # Report type
+    #
+    # planned   = รายงานตามแผน
+    # unplanned = รายงานนอกแผน
+    #
+    # ค่าเริ่มต้นเป็น unplanned เพื่อรักษาการทำงานเดิม
+    # ============================================================
+
+    report_type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="unplanned",
+        server_default=text("'unplanned'"),
+    )
+
+    # ============================================================
+    # Security guard shift
+    # ============================================================
+
+    guard_shift_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "shifts.shift_id",
+            name="fk_work_report_guard_shift",
+        ),
+        nullable=True,
     )
 
     document_no: Mapped[str | None] = mapped_column(
@@ -86,6 +120,11 @@ class WorkReport(Base):
     # Client / representative signature
     # ============================================================
 
+    client_name_prefix: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True,
+    )
+
     client_first_name: Mapped[str | None] = mapped_column(
         String(DBConstants.FIRST_NAME_LENGTH),
         nullable=True,
@@ -111,6 +150,10 @@ class WorkReport(Base):
         nullable=True,
     )
 
+    # ============================================================
+    # Active status and soft delete
+    # ============================================================
+
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
@@ -124,6 +167,10 @@ class WorkReport(Base):
         default=False,
         server_default=text("0"),
     )
+
+    # ============================================================
+    # Audit timestamps
+    # ============================================================
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -155,6 +202,8 @@ class WorkReport(Base):
 
     # ============================================================
     # Purpose selections
+    #
+    # คง Relationship เดิมสำหรับรายงานนอกแผน
     # ============================================================
 
     purpose_selections: Mapped[
@@ -168,6 +217,8 @@ class WorkReport(Base):
 
     # ============================================================
     # Work report items
+    #
+    # คง Relationship เดิมสำหรับรายงานนอกแผน
     # ============================================================
 
     items: Mapped[list["WorkReportItem"]] = relationship(

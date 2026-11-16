@@ -1,0 +1,77 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(0 23 38 / 62%);
+}
+
+.dialog {
+  width: min(100%, 380px);
+  padding: 24px 20px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 24%);
+  color: #12344a;
+  text-align: center;
+}
+
+.title {
+  margin: 0 0 12px;
+  color: #00496c;
+  font-size: 20px;
+}
+
+.description {
+  margin: 8px 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.warning,
+.error {
+  margin: 12px 0;
+  color: #b40000;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.actions button {
+  flex: 1;
+  min-height: 44px;
+  border-radius: 22px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.actions button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.actions button:focus-visible {
+  outline: 3px solid #69b9e5;
+  outline-offset: 3px;
+}
+
+.cancelButton {
+  border: 1px solid #00577d;
+  background: #fff;
+  color: #00577d;
+}
+
+.confirmButton {
+  border: 1px solid #00577d;
+  background: #00577d;
+  color: #fff;
+}

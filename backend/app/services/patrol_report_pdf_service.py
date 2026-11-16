@@ -26,6 +26,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import (
     Image as PdfImage,
+    Flowable,
     KeepTogether,
     PageBreak,
     CondPageBreak,
@@ -66,6 +67,242 @@ class PatrolReportPdfNoDataError(Exception):
     """ไม่พบข้อมูลรายงานตามเงื่อนไขที่บันทึกไว้ใน Export Job."""
 
 
+class PatrolReportPdfPlannedColumns(Flowable):
+    """Lay out ONLY a saved planned report in two columns.
+
+    The remaining frame height is supplied by ReportLab at build time.  This
+    is essential on the first detail page, where the visit/photo table has
+    already consumed part of the A4 page.  A report can then continue on the
+    following page without imposing a fixed-height, unbreakable two-column
+    band.  Outside-plan report flowables are deliberately untouched.
+    """
+
+    def __init__(
+        self,
+        blocks: list[Any],
+        *,
+        column_width: float,
+        column_gap: float,
+        continuation_title_space: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self.blocks = list(blocks)
+        self.column_width = column_width
+        self.column_gap = column_gap
+        self.continuation_title_space = max(0.0, continuation_title_space)
+        self._draw_table: Table | None = None
+
+    def _table_for(self, left: list[Any], right: list[Any]) -> Table:
+        table = Table(
+            [[left, "", right]],
+            colWidths=[self.column_width, self.column_gap, self.column_width],
+            hAlign="LEFT",
+        )
+        table.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ]))
+        return table
+
+    def _split_site_at_staff_row(
+        self, block: Any, remaining_height: float,
+    ) -> tuple[Any, Any] | None:
+        """Split a planned site only BETWEEN personnel rows, if space allows.
+
+        Repeat the site title with '(ต่อ)' on the other column/page.  Do not
+        split an individual photo, name, appearance, or note across columns.
+        Outside-plan tables are never passed to this flowable.
+        """
+        if not getattr(block, "_planned_site_card", False):
+            return None
+        if remaining_height <= 0:
+            return None
+
+        fragments = block.split(self.column_width, remaining_height)
+        if len(fragments) != 2:
+            return None
+        first, continuation = fragments
+        if (
+            not isinstance(first, Table)
+            or not isinstance(continuation, Table)
+            or len(first._cellvalues) < 2  # header + at least one person
+            or len(continuation._cellvalues) < 2
+        ):
+            return None
+        staff_count = block._planned_site_staff_count
+        consumed_staff = len(first._cellvalues) - 1
+        # Split only between staff.  Do not strand a note/site photo by itself
+        # under a repeated site heading in the next column.
+        if consumed_staff >= staff_count:
+            return None
+        if first.wrap(self.column_width, 100000)[1] > remaining_height:
+            return None
+
+        # Table.split(repeatRows=1) repeats the title.  Mark the second part
+        # clearly, while keeping the original site name and its saved order.
+        site_title = block._planned_site_title
+        site_style = block._planned_site_style
+        # ReportLab reuses the SAME header row list in both fragments.
+        # Copy it before editing; otherwise the left/original header also
+        # becomes '(ต่อ)' and may corrupt later layout measurements.
+        continuation._cellvalues[0] = list(continuation._cellvalues[0])
+        continuation._cellvalues[0][0] = Paragraph(
+            html.escape(f"{site_title} (ต่อ)"), site_style,
+        )
+        continuation._planned_site_staff_count = staff_count - consumed_staff
+        continuation._planned_site_card = (
+            continuation._planned_site_staff_count > 1
+        )
+        continuation._planned_site_title = site_title
+        continuation._planned_site_style = site_style
+        return first, continuation
+
+    def _plan(self, available_height: float) -> tuple[list[Any], list[Any], list[Any]]:
+        """Fill left-to-bottom first, then right, using the actual frame height.
+
+        A complete site stays together whenever it fits.  Only when a site
+        has multiple staff and won't fit does it split at a personnel row.
+        """
+        limit = max(0.0, available_height - 0.5)
+        pending = list(self.blocks)
+        left: list[Any] = []
+        right: list[Any] = []
+
+        for column in (left, right):
+            height_used = 0.0
+            while pending:
+                block = pending[0]
+                block_height = block.wrap(self.column_width, 100000)[1]
+                if height_used + block_height <= limit:
+                    column.append(pending.pop(0))
+                    height_used += block_height
+                    continue
+
+                # Avoid leaving a large hole when the next site contains
+                # several personnel.  Preserve each person's image/text row.
+                split_parts = self._split_site_at_staff_row(
+                    block, limit - height_used,
+                )
+                if split_parts is not None:
+                    first, continuation = split_parts
+                    column.append(first)
+                    pending[0] = continuation
+                break
+
+        return left, right, pending
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = self.column_width * 2 + self.column_gap
+        self._draw_table = None
+        if not self.blocks:
+            self.height = 0
+            return self.width, self.height
+
+        left, right, pending = self._plan(availHeight)
+        if pending:
+            # Let ReportLab call split() with the actual remaining frame.
+            self.height = max(1, availHeight + 1)
+            return self.width, self.height
+
+        self._draw_table = self._table_for(left, right)
+        _, self.height = self._draw_table.wrap(self.width, availHeight)
+        return self.width, self.height
+
+    def split(self, availWidth: float, availHeight: float) -> list[Any]:
+        left, right, pending = self._plan(availHeight)
+        if not left and not right:
+            # Neither a whole block nor a person row can fit here.
+            return []
+
+        first = self._table_for(left, right)
+        if not pending:
+            return [first]
+        # A planned unit's continuation title is drawn by the canvas when
+        # the total page count is known. Reserve room for wrapped titles on
+        # continuation pages only, without changing outside-plan flowables.
+        continuation: list[Any] = [first, PageBreak()]
+        if self.continuation_title_space > 0:
+            continuation.append(Spacer(1, self.continuation_title_space))
+        continuation.append(type(self)(
+            pending,
+            column_width=self.column_width,
+            column_gap=self.column_gap,
+            continuation_title_space=self.continuation_title_space,
+        ))
+        return continuation
+
+    def draw(self) -> None:
+        if self._draw_table is not None:
+            self._draw_table.drawOn(self.canv, 0, 0)
+
+
+class PatrolReportPdfUnitStart(Flowable):
+    """Invisible page marker for a detail row (planned or outside-plan).
+
+    These markers let the numbered canvas find where each unit ends without
+    changing the existing page breaks or outside-plan PDF presentation.
+    """
+
+    def __init__(self, *, unit_key: int, title: str, is_planned: bool) -> None:
+        super().__init__()
+        self.unit_key = unit_key
+        self.title = title
+        self.is_planned = is_planned
+        self.width = 0
+        self.height = 0
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        return 0, 0
+
+    def drawOn(self, canv: Canvas, x: float, y: float, _sW: float = 0) -> None:
+        if isinstance(canv, PatrolReportPdfNumberedCanvas):
+            canv.register_unit_start(
+                unit_key=self.unit_key,
+                title=self.title,
+                is_planned=self.is_planned,
+            )
+
+
+class PatrolReportPdfPlannedUnitTitle(Paragraph):
+    """Reserve title space now; draw the final per-unit page count at save().
+
+    A unit's total PDF pages are only known after ReportLab has laid out all
+    of its planned sections. The actual title is drawn during canvas replay.
+    """
+
+    def __init__(
+        self, *, unit_key: int, title: str, style: ParagraphStyle,
+    ) -> None:
+        self.unit_key = unit_key
+        self.unit_title = title
+        self._reserved_height = 0.0
+        # Long enough for realistic totals without changing layout on replay.
+        sample = f"{title} (รายงานมีทั้งหมด 9999 หน้า) ข้อมูลหน้าที่ 9999"
+        super().__init__(html.escape(sample), style)
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        width, height = super().wrap(availWidth, availHeight)
+        self._reserved_height = height
+        return width, height
+
+    def drawOn(self, canv: Canvas, x: float, y: float, _sW: float = 0) -> None:
+        if isinstance(canv, PatrolReportPdfNumberedCanvas):
+            canv.register_planned_title(
+                unit_key=self.unit_key,
+                x=x,
+                y=y,
+                width=self.width,
+                reserved_height=self._reserved_height,
+                style=self.style,
+            )
+        else:
+            # Fallback when rendered outside the report's numbered canvas.
+            Paragraph(html.escape(self.unit_title), self.style).drawOn(canv, x, y)
+
+
 @dataclass(frozen=True)
 class PatrolReportPdfBuildResult:
     """ข้อมูลที่ Worker ต้องใช้เมื่อสร้างไฟล์ PDF สำเร็จ."""
@@ -91,6 +328,45 @@ class PatrolReportPdfWorkReport:
 
     additional_note: str = ""
     items: tuple[PatrolReportPdfWorkItem, ...] = ()
+
+
+@dataclass(frozen=True)
+class PatrolReportPdfPlannedPerson:
+    """A saved section-2 staff member, never a copied A/B/C template."""
+
+    sequence_no: int
+    name_prefix: str
+    full_name: str
+    position_name: str
+    appearance_issue: str
+    item_note: str
+    image_path: str | None = None
+
+
+@dataclass(frozen=True)
+class PatrolReportPdfPlannedItem:
+    """A saved heading 1–7 and its optional section-2 children."""
+
+    item_id: int
+    section_no: int
+    sequence_no: int
+    section_item: str
+    item_note: str
+    total_personnel: int | None
+    absent_personnel: int | None
+    unit: str
+    access_permission: str | None = None
+    site_image_path: str | None = None
+    people: tuple[PatrolReportPdfPlannedPerson, ...] = ()
+
+
+@dataclass(frozen=True)
+class PatrolReportPdfPlannedWorkReport:
+    """Saved planned work report, linked by time_record_id to this visit."""
+
+    work_report_id: int
+    additional_note: str
+    items: tuple[PatrolReportPdfPlannedItem, ...]
 
 
 @dataclass(frozen=True)
@@ -122,6 +398,8 @@ class PatrolReportPdfRow:
     check_out_image: str | None
     work_report: PatrolReportPdfWorkReport | None = None
     call_image_paths: tuple[str, ...] = ()
+    planned_work_report: PatrolReportPdfPlannedWorkReport | None = None
+    planned_include_images: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,6 +434,25 @@ class PatrolReportPdfNumberedCanvas(Canvas):
         self._footer_y = footer_y
         self._font_name = font_name
         self._font_size = font_size
+        # Per-unit page ranges and first-page title locations. These are
+        # collected during layout, then resolved after all pages are known.
+        self._unit_starts: list[tuple[int, int, str, bool]] = []
+        self._planned_title_positions: dict[int, tuple[float, float, float, float, ParagraphStyle]] = {}
+
+    def register_unit_start(
+        self, *, unit_key: int, title: str, is_planned: bool,
+    ) -> None:
+        if any(record[1] == unit_key for record in self._unit_starts):
+            return
+        self._unit_starts.append((self._pageNumber, unit_key, title, is_planned))
+
+    def register_planned_title(
+        self, *, unit_key: int, x: float, y: float, width: float,
+        reserved_height: float, style: ParagraphStyle,
+    ) -> None:
+        self._planned_title_positions[unit_key] = (
+            x, y, width, reserved_height, style,
+        )
 
     def showPage(self) -> None:
         # เก็บ state ของแต่ละหน้าก่อน เพื่อทราบจำนวนหน้าทั้งหมดใน save()
@@ -164,13 +461,70 @@ class PatrolReportPdfNumberedCanvas(Canvas):
 
     def save(self) -> None:
         total_pages = len(self._saved_page_states)
+        # Every detail row starts on a separate page. The next row's start
+        # therefore determines the previous unit's last page, independent of
+        # the PDF's summary page count or the number of planned site blocks.
+        starts = sorted(self._unit_starts, key=lambda value: value[0])
+        planned_pages: dict[int, tuple[int, str, int, int, int]] = {}
+        for index, (first, unit_key, title, is_planned) in enumerate(starts):
+            last = (starts[index + 1][0] - 1
+                    if index + 1 < len(starts) else total_pages)
+            if not is_planned or last < first:
+                continue
+            count = last - first + 1
+            for page_no in range(first, last + 1):
+                planned_pages[page_no] = (
+                    unit_key, title, page_no - first + 1, count, first,
+                )
 
+        # The canvas already buffers pages for the existing X/total footer.
+        # Reuse that same replay; do not introduce a second PDF pass or worker.
         for page_state in self._saved_page_states:
             self.__dict__.update(page_state)
+            entry = planned_pages.get(self._pageNumber)
+            if entry is not None:
+                unit_key, title, part_no, part_total, first_page = entry
+                heading = (
+                    f"{title} (รายงานมีทั้งหมด {part_total} หน้า) "
+                    f"ข้อมูลหน้าที่ {part_no}"
+                    if part_total > 1 else title
+                )
+                position = self._planned_title_positions.get(unit_key)
+                if position is not None:
+                    if self._pageNumber == first_page:
+                        self._draw_first_planned_unit_title(heading, position)
+                    else:
+                        self._draw_continued_planned_unit_title(heading, position)
             self._draw_page_number(total_pages)
             super().showPage()
 
         super().save()
+
+    def _draw_first_planned_unit_title(
+        self, heading: str,
+        position: tuple[float, float, float, float, ParagraphStyle],
+    ) -> None:
+        x, y, width, reserved_height, style = position
+        paragraph = Paragraph(html.escape(heading), style)
+        _, actual_height = paragraph.wrap(width, 100000)
+        # Align tops even when the actual count uses fewer lines than the
+        # conservative placeholder used during the initial page layout.
+        paragraph.drawOn(self, x, y + reserved_height - actual_height)
+
+    def _draw_continued_planned_unit_title(
+        self,
+        heading: str,
+        position: tuple[float, float, float, float, ParagraphStyle],
+    ) -> None:
+        """Use the exact same PLANNED heading style on every unit page.
+
+        Outside-plan headings keep using section_title in their old flow.
+        """
+        x, _y, width, _reserved_height, style = position
+        paragraph = Paragraph(html.escape(heading), style)
+        _, height = paragraph.wrap(width, 100000)
+        # Continuations print in the top margin, above their columns.
+        paragraph.drawOn(self, x, A4[1] - 2.5 * mm - height)
 
     def _draw_page_number(self, total_pages: int) -> None:
         self.saveState()
@@ -204,6 +558,11 @@ class PatrolReportPdfService:
     DETAIL_PAGE_CAPACITY_UNITS = 7.0
     IMAGE_MAX_WIDTH_MM = 52
     IMAGE_MAX_HEIGHT_MM = 38
+
+    # เฉพาะตารางรูปเวลาเข้า-ออกของรายงานตามแผน
+    # รายงานนอกแผนคงแถว 42 mm และรูปสูงสุด 38 mm ตามเดิม
+    PLANNED_VISIT_IMAGE_ROW_HEIGHT_MM = 32
+    PLANNED_VISIT_IMAGE_MAX_HEIGHT_MM = 27
 
     # ย่อและบีบอัดเฉพาะสำเนารูปที่ฝังใน PDF โดยไม่แก้ไขไฟล์รูปต้นฉบับ
     # 180 DPI เพียงพอสำหรับรูปบุคคลบนพื้นที่แสดงผลของ A4 แนวตั้ง
@@ -247,8 +606,13 @@ class PatrolReportPdfService:
     FONT_SIZE_IMAGE_SECTION = 9
     FONT_LEADING_IMAGE_SECTION = 11
 
-    FONT_SIZE_SECTION_TITLE = 12
+    FONT_SIZE_SECTION_TITLE = 10
     FONT_LEADING_SECTION_TITLE = 16
+
+    # Independent heading for planned-report unit pages only.
+    # Outside-plan keeps the original section_title style unchanged.
+    PLANNED_UNIT_TITLE_FONT_SIZE = 10
+    PLANNED_UNIT_TITLE_LEADING = 16
 
     # ตารางสรุป A4 แนวตั้งมี 9 คอลัมน์
     FONT_SIZE_TABLE_HEADER = 5.4
@@ -267,6 +631,28 @@ class PatrolReportPdfService:
     FONT_LEADING_IMAGE_EMPTY = 10
 
     FONT_SIZE_FOOTER = 7
+
+    # ===== รายละเอียดบันทึกตามแผน (สองคอลัมน์): ปรับขนาดจากตรงนี้ =====
+    PLANNED_COLUMN_WIDTH_MM = 92.5
+    PLANNED_COLUMN_GAP_MM = 3
+    PLANNED_FONT_SIZE = 8
+    PLANNED_FONT_LEADING = 11
+    PLANNED_HEADING_FONT_SIZE = 9
+    PLANNED_HEADING_LEADING = 12
+    PLANNED_STAFF_IMAGE_WIDTH_MM = 14
+    PLANNED_STAFF_IMAGE_HEIGHT_MM = 18
+
+    # Main headings 1–7 of PLANNED work reports only (UI reference palette).
+    # Outside-plan headings deliberately keep their existing colors.
+    PLANNED_SECTION_HEADING_COLORS = {
+        1: "#004A70",  # dark blue
+        2: "#004A70",  # dark blue
+        3: "#C00000",  # red
+        4: "#C00000",  # red
+        5: "#C00000",  # red
+        6: "#FFC107",  # yellow
+        7: "#6B6B6B",  # gray
+    }
 
     # ===== ตารางสรุป: ชื่อจุดรักษาการณ์ =====
     # คงความกว้างไว้ที่ 29 mm แล้วใช้ Thai word wrapping ช่วยจัดบรรทัด
@@ -517,7 +903,7 @@ class PatrolReportPdfService:
                 rows=db_rows,
             )
 
-        return [
+        pdf_rows = [
             PatrolReportPdfService._map_pdf_row(
                 mapping=row,
                 number=index,
@@ -526,6 +912,13 @@ class PatrolReportPdfService:
             )
             for index, row in enumerate(db_rows, start=1)
         ]
+        # Text details are always included, even when photos are disabled.
+        # Keep the base view at 1 time_record = 1 row.
+        return PatrolReportPdfService._attach_planned_work_reports(
+            db=db,
+            rows=pdf_rows,
+            include_images=include_images,
+        )
 
     @staticmethod
     def _attach_call_recorders(
@@ -823,6 +1216,178 @@ class PatrolReportPdfService:
 
             if checkout_path:
                 row["checkout_image_url"] = checkout_path
+
+    @staticmethod
+    def _attach_planned_work_reports(
+        *,
+        db: Session,
+        rows: list[PatrolReportPdfRow],
+        include_images: bool,
+    ) -> list[PatrolReportPdfRow]:
+        """Batch load ONLY saved planned reports; never use lookup Case B templates.
+
+        Do not join detail rows into vw_checkin_report: that would duplicate
+        patrol visits in the PDF's summary and corrupt progress counts.
+        """
+        time_record_ids = sorted({
+            row.time_record_id for row in rows if row.time_record_id is not None
+        })
+        if not time_record_ids:
+            return rows
+
+        keys = {f"planned_tr_{index}": value
+                for index, value in enumerate(time_record_ids)}
+        placeholders = ", ".join(f":{key}" for key in keys)
+        report_rows = db.execute(text(f"""
+            SELECT wr.work_report_id, wr.time_record_id, wr.additional_note
+            FROM work_report wr
+            WHERE wr.time_record_id IN ({placeholders})
+              AND wr.report_type = 'planned'
+              AND COALESCE(wr.is_active, 1) = 1
+              AND COALESCE(wr.mark_flag, 0) = 0
+              AND COALESCE(wr.report_status, 'active') <> 'cancelled'
+            ORDER BY wr.time_record_id, wr.work_report_id DESC
+        """), keys).mappings().all()
+
+        # The newest active saved report wins if historical duplicates exist.
+        selected: dict[int, Mapping[str, Any]] = {}
+        for result in report_rows:
+            record_id = int(result["time_record_id"])
+            selected.setdefault(record_id, result)
+        if not selected:
+            return rows
+        report_ids = [int(result["work_report_id"]) for result in selected.values()]
+        report_keys = {f"planned_wr_{index}": value
+                       for index, value in enumerate(report_ids)}
+        report_placeholders = ", ".join(f":{key}" for key in report_keys)
+        items_db = db.execute(text(f"""
+            SELECT pi.work_report_id, pi.work_report_plan_item_id,
+                   pi.section_no, pi.sequence_no, pi.section_item, pi.item_note,
+                   pi.total_personnel, pi.absent_personnel, pi.unit
+            FROM work_report_plan_item pi
+            WHERE pi.work_report_id IN ({report_placeholders})
+              AND COALESCE(pi.is_active, 1) = 1
+              AND COALESCE(pi.mark_flag, 0) = 0
+              AND pi.section_no BETWEEN 1 AND 7
+            ORDER BY pi.work_report_id, pi.section_no, pi.sequence_no,
+                     pi.work_report_plan_item_id
+        """), report_keys).mappings().all()
+        site_ids = [int(it["work_report_plan_item_id"])
+                    for it in items_db if int(it["section_no"]) == 2]
+        personnel: dict[int, list[Mapping[str, Any]]] = {}
+        permissions: dict[int, str] = {}
+        person_ids: set[int] = set()
+        if site_ids:
+            site_keys = {f"planned_site_{index}": value
+                         for index, value in enumerate(site_ids)}
+            site_placeholders = ", ".join(f":{key}" for key in site_keys)
+            person_rows = db.execute(text(f"""
+                SELECT p.work_report_personnel_id, p.work_report_plan_item_id,
+                       p.sequence_no, p.name_prefix, p.full_name,
+                       p.position_name, p.appearance_issue, p.item_note
+                FROM work_report_personnel p
+                WHERE p.work_report_plan_item_id IN ({site_placeholders})
+                  AND COALESCE(p.is_active, 1) = 1
+                  AND COALESCE(p.mark_flag, 0) = 0
+                ORDER BY p.work_report_plan_item_id, p.sequence_no,
+                         p.work_report_personnel_id
+            """), site_keys).mappings().all()
+            for person in person_rows:
+                site_id = int(person["work_report_plan_item_id"])
+                personnel.setdefault(site_id, []).append(person)
+                person_ids.add(int(person["work_report_personnel_id"]))
+
+            permission_rows = db.execute(text(f"""
+                SELECT sa.work_report_plan_item_id, sa.access_permission
+                FROM work_report_site_access sa
+                WHERE sa.work_report_plan_item_id IN ({site_placeholders})
+                  AND COALESCE(sa.is_active, 1) = 1
+                  AND COALESCE(sa.mark_flag, 0) = 0
+            """), site_keys).mappings().all()
+            for permission_row in permission_rows:
+                permission_id = int(permission_row["work_report_plan_item_id"])
+                if permission_id not in permissions and permission_row["access_permission"]:
+                    permissions[permission_id] = str(permission_row["access_permission"])
+
+        # Stored image owner is image_scope_id: a plan item (site) or person ID.
+        # Images are optional and use the same secure local upload path reader
+        # already used for the existing check-in/out and unplanned reports.
+        stored_images: dict[tuple[str, int], str] = {}
+        if include_images and (site_ids or person_ids):
+            image_rows = db.execute(text(f"""
+                SELECT tri.image_type, tri.image_scope_id, tri.image_path,
+                       tri.sequence_no, tri.time_record_id
+                FROM time_record_image tri
+                WHERE tri.time_record_id IN ({placeholders})
+                  AND tri.image_type IN ('work_report_site', 'work_report_plan')
+                ORDER BY tri.time_record_id, tri.image_type,
+                         tri.image_scope_id, tri.sequence_no,
+                         tri.time_record_image_id
+            """), keys).mappings().all()
+            site_owners = set(site_ids)
+            for image_row in image_rows:
+                image_type = str(image_row["image_type"])
+                scope_id = int(image_row["image_scope_id"] or 0)
+                if (image_type == 'work_report_site' and scope_id not in site_owners) or (
+                    image_type == 'work_report_plan' and scope_id not in person_ids
+                ):
+                    continue
+                image_path = str(image_row["image_path"] or "").strip()
+                if image_path:
+                    stored_images.setdefault((image_type, scope_id), image_path)
+
+        items_by_report: dict[int, list[PatrolReportPdfPlannedItem]] = {}
+        for item in items_db:
+            item_id = int(item["work_report_plan_item_id"])
+            section_no = int(item["section_no"])
+            people = tuple(
+                PatrolReportPdfPlannedPerson(
+                    sequence_no=int(person["sequence_no"] or i),
+                    name_prefix=str(person["name_prefix"] or "").strip(),
+                    full_name=str(person["full_name"] or "").strip(),
+                    position_name=str(person["position_name"] or "").strip(),
+                    appearance_issue=str(person["appearance_issue"] or "").strip(),
+                    item_note=str(person["item_note"] or "").strip(),
+                    image_path=stored_images.get((
+                        'work_report_plan', int(person["work_report_personnel_id"])
+                    )),
+                )
+                for i, person in enumerate(personnel.get(item_id, []), start=1)
+            )
+            items_by_report.setdefault(int(item["work_report_id"]), []).append(
+                PatrolReportPdfPlannedItem(
+                    item_id=item_id,
+                    section_no=section_no,
+                    sequence_no=int(item["sequence_no"] or 0),
+                    section_item=str(item["section_item"] or "").strip(),
+                    item_note=str(item["item_note"] or "").strip(),
+                    total_personnel=(int(item["total_personnel"])
+                                     if item["total_personnel"] is not None else None),
+                    absent_personnel=(int(item["absent_personnel"])
+                                      if item["absent_personnel"] is not None else None),
+                    unit=str(item["unit"] or "").strip(),
+                    access_permission=permissions.get(item_id),
+                    site_image_path=stored_images.get(('work_report_site', item_id)),
+                    people=people,
+                )
+            )
+
+        report_by_time_record = {
+            time_record_id: PatrolReportPdfPlannedWorkReport(
+                work_report_id=int(selected_row["work_report_id"]),
+                additional_note=str(selected_row["additional_note"] or "").strip(),
+                items=tuple(items_by_report.get(int(selected_row["work_report_id"]), [])),
+            )
+            for time_record_id, selected_row in selected.items()
+        }
+        return [
+            replace(
+                row,
+                planned_work_report=report_by_time_record.get(row.time_record_id),
+                planned_include_images=include_images,
+            )
+            for row in rows
+        ]
 
     @staticmethod
     def _fetch_outside_plan_rows(
@@ -1910,31 +2475,44 @@ class PatrolReportPdfService:
         if where_parts:
             sql += " WHERE " + " AND ".join(where_parts)
 
-        # เรียงรายงานตามเหตุการณ์เข้าตรวจจริง:
-        # 1) วันตามแผนงาน
-        # 2) เวลาเข้า
-        # 3) เวลาออก
-        # 4) รหัสสัญญา / รหัสพนักงาน เพื่อให้ลำดับคงที่เมื่อเวลาเท่ากัน
+        # ใช้ลำดับข้อมูลเริ่มต้นเหมือน Backend ของหน้า PatrolReport
+        # สำหรับกรณีสถานะและเวลาเข้าเท่ากัน (Python sort แบบ stable)
         order_parts: list[str] = []
 
         if has_column("workday"):
-            order_parts.append("`workday` ASC")
+            order_parts.append("`workday` DESC")
 
-        if has_column("started_datetime"):
-            # รายการที่ยังไม่มีเวลาเข้า เช่น pending จะอยู่ท้ายสุด
-            order_parts.append("(`started_datetime` IS NULL) ASC")
-            order_parts.append("`started_datetime` ASC")
+        if has_column("shift_id"):
+            order_parts.append("`shift_id` ASC")
 
-        if has_column("completed_datetime"):
-            # รายการที่ยังไม่มีเวลาออก เช่น in_progress จะอยู่หลังรายการที่ออกแล้ว
-            order_parts.append("(`completed_datetime` IS NULL) ASC")
-            order_parts.append("`completed_datetime` ASC")
+        if has_column("assignment_status"):
+            order_parts.append(
+                "CASE `assignment_status` "
+                "WHEN 'in_progress' THEN 1 "
+                "WHEN 'completed' THEN 2 "
+                "WHEN 'pending' THEN 3 "
+                "ELSE 9 END ASC"
+            )
 
-        if has_column("contract_code"):
-            order_parts.append("`contract_code` ASC")
+        started_column = (
+            "started_datetime" if has_column("started_datetime")
+            else "started_at" if has_column("started_at")
+            else None
+        )
+        if started_column is not None:
+            started_sql = f"`{started_column}`"
+            order_parts.append(
+                f"CASE WHEN {started_sql} IS NULL "
+                f"OR TRIM(CAST({started_sql} AS CHAR)) IN ('', '-') "
+                "THEN 1 ELSE 0 END ASC"
+            )
+            order_parts.append(f"{started_sql} ASC")
 
-        if has_column("employee_code"):
-            order_parts.append("`employee_code` ASC")
+        for column in (
+            "division_id", "route_id", "contract_code", "location_name"
+        ):
+            if has_column(column):
+                order_parts.append(f"`{column}` ASC")
 
         if order_parts:
             sql += " ORDER BY " + ", ".join(order_parts)
@@ -1976,6 +2554,7 @@ class PatrolReportPdfService:
             "route_name",
             "route_name_th",
             "route_label",
+            "shift_id",
             "shift_name_th",
             "shift_label",
             "assignment_status",
@@ -2372,7 +2951,7 @@ class PatrolReportPdfService:
         progress_callback: ProgressCallback | None,
         is_cancelled: CancelledCallback | None,
     ) -> list[Any]:
-        """รวมทุกรายการเป็นตารางเดียวและเรียงตามวันเวลาเข้าจริง."""
+        """รวมทุกประเภทงานและเรียงตามสถานะ/เวลาเข้าเหมือนหน้า PatrolReport."""
         selected_modes = PatrolReportPdfService._get_selected_plan_modes(filters)
         total_rows = len(planned_rows) + len(outside_plan_rows)
         progress_offset = 0
@@ -2415,8 +2994,8 @@ class PatrolReportPdfService:
         if not sections:
             return story
 
-        # รวมข้อมูลตามแผนและงานอื่น ๆ ก่อน แล้วเรียงตามวันเวลาเข้าเดียวกัน
-        # เพื่อไม่ให้งานอื่น ๆ ถูกนำไปต่อท้ายโดยไม่คำนึงถึงเวลาเข้าจริง.
+        # รวมข้อมูลตามแผนและงานอื่น ๆ ก่อน แล้วเรียงตามสถานะและเวลาเข้า
+        # โดยใช้กติกาเดียวกับ Frontend PatrolReport/index.tsx
         merged_rows = [
             row
             for _, _, rows in sections
@@ -2481,26 +3060,36 @@ class PatrolReportPdfService:
     def _combined_report_sort_key(
         row: PatrolReportPdfRow,
     ) -> tuple[Any, ...]:
-        """ลำดับตารางรวม: เวลาเข้า, เวลาออก และข้อมูลคงที่สำหรับกรณีเวลาเท่ากัน."""
+        """เรียงเหมือน PatrolReport/index.tsx: สถานะ -> เวลาเข้าจริง -> ลำดับเดิม."""
+
+        display_status = row.display_status.strip()
+        if (
+            display_status in {"ตรวจแล้ว", "ตรวจแล้ว(โทร)"}
+            or display_status.startswith("เรียบร้อย(ติดตาม/มอบหมาย)")
+        ):
+            status_order = 1
+        elif display_status == "อยู่ระหว่างการเข้าตรวจ":
+            status_order = 2
+        elif display_status.startswith("รอดำเนินการเข้าตรวจ"):
+            if "โดยผู้ตรวจ:" in display_status:
+                status_order = 3
+            elif "โดยผู้จอง:" in display_status:
+                status_order = 4
+            else:
+                status_order = 5
+        else:
+            status_order = 99
 
         check_in_datetime = PatrolReportPdfService._normalize_sort_datetime(
             row.check_in_datetime,
         )
-        check_out_datetime = PatrolReportPdfService._normalize_sort_datetime(
-            row.check_out_datetime,
-        )
 
+        # list.sort() เป็น stable sort: เมื่อสถานะและเวลาเท่ากัน
+        # จะรักษาลำดับเดิมที่มาจาก Backend/SQL เช่นเดียวกับ originalIndex ใน TS
         return (
-            row.workday is None,
-            row.workday or date.max,
+            status_order,
             check_in_datetime is None,
             check_in_datetime or datetime.max,
-            check_out_datetime is None,
-            check_out_datetime or datetime.max,
-            0 if row.plan_mode == "planned" else 1,
-            row.contract_code,
-            row.location_name,
-            row.operator_text,
         )
 
     @staticmethod
@@ -2755,18 +3344,26 @@ class PatrolReportPdfService:
 
         story.append(main_table)
 
-        if include_images:
+        if include_images or any(
+            row.plan_mode == "planned" and row.planned_work_report is not None
+            for row in rows
+        ):
             detail_rows = [
                 row
                 for row in rows
                 if (
-                    row.check_in_image
-                    or row.check_out_image
-                    or row.call_status is not None
+                    (include_images and row.check_in_image)
+                    or (include_images and row.check_out_image)
+                    or (include_images and row.call_status is not None)
                     or (
-                        row.plan_mode == "outside_plan"
+                        include_images
+                        and row.plan_mode == "outside_plan"
                         and row.work_report is not None
                         and bool(row.work_report.items)
+                    )
+                    or (
+                        row.plan_mode == "planned"
+                        and row.planned_work_report is not None
                     )
                 )
             ]
@@ -3143,6 +3740,314 @@ class PatrolReportPdfService:
         return story
 
     @staticmethod
+    def _planned_thumb_image(
+        path: str | None,
+        styles: Mapping[str, ParagraphStyle],
+    ) -> Any:
+        if not path:
+            return ""
+        image = PatrolReportPdfService._to_pdf_image_or_text(path, styles=styles)
+        if isinstance(image, PdfImage):
+            image._restrictSize(
+                PatrolReportPdfService.PLANNED_STAFF_IMAGE_WIDTH_MM * mm,
+                PatrolReportPdfService.PLANNED_STAFF_IMAGE_HEIGHT_MM * mm,
+            )
+        return image
+
+    @staticmethod
+    def _planned_section_heading(
+        title: str,
+        styles: Mapping[str, ParagraphStyle],
+        width: float,
+        section_no: int,
+    ) -> Table:
+        # Yellow heading (section 6) uses dark text; all other headings use white.
+        text_style = (
+            styles["planned_section_yellow"]
+            if section_no == 6 else styles["planned_section"]
+        )
+        background = colors.HexColor(
+            PatrolReportPdfService.PLANNED_SECTION_HEADING_COLORS[section_no]
+        )
+        block = Table([[Paragraph(html.escape(title), text_style)]],
+                      colWidths=[width], hAlign="LEFT")
+        block.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), background),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        return block
+
+    @staticmethod
+    def _planned_site_block(
+        *,
+        item: PatrolReportPdfPlannedItem,
+        people: tuple[PatrolReportPdfPlannedPerson, ...],
+        styles: Mapping[str, ParagraphStyle],
+        include_images: bool,
+        continued: bool = False,
+    ) -> Table:
+        width = PatrolReportPdfService.PLANNED_COLUMN_WIDTH_MM * mm
+        data: list[list[Any]] = [[Paragraph(
+            html.escape(f"2.{item.sequence_no} {item.section_item}" +
+                        (" (ต่อ)" if continued else "")), styles["planned_site"]
+        )]]
+        for person in people:
+            name = person.full_name
+            if person.name_prefix and not name.startswith(person.name_prefix):
+                name = f"{person.name_prefix} {name}".strip()
+            title = " - ".join(part for part in (person.position_name, name) if part)
+            parts = [f"{person.sequence_no}. {title}"]
+            # Empty appearance_issue means no irregularity was recorded.
+            parts.append(f"การแต่งกาย : {person.appearance_issue or 'ปกติ'}")
+            if person.item_note:
+                parts.append(f"ข้อมูลเพิ่มเติม : {person.item_note}")
+            detail = Paragraph(
+                "<br/>".join(html.escape(part) for part in parts),
+                styles["planned_text"],
+            )
+            image = (
+                PatrolReportPdfService._planned_thumb_image(person.image_path, styles)
+                if include_images and person.image_path else ""
+            )
+            if image:
+                inner = Table([[image, detail]],
+                              colWidths=[17 * mm, width - 17 * mm - 6],
+                              hAlign="LEFT")
+                inner.setStyle(TableStyle([
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ]))
+                data.append([inner])
+            else:
+                data.append([detail])
+
+        if not continued:
+            if item.item_note:
+                data.append([Paragraph(
+                    "ข้อมูลเพิ่มเติม : " + html.escape(item.item_note).replace("\n", "<br/>"),
+                    styles["planned_text"],
+                )])
+            if include_images and item.site_image_path:
+                data.append([PatrolReportPdfService._planned_thumb_image(
+                    item.site_image_path, styles,
+                )])
+        # Repeat the site heading only if a multi-person site must continue
+        # into the next column or page.
+        card = Table(data, colWidths=[width], hAlign="LEFT", repeatRows=1)
+        card._planned_site_card = len(people) > 1
+        card._planned_site_staff_count = len(people)
+        card._planned_site_title = f"2.{item.sequence_no} {item.section_item}"
+        card._planned_site_style = styles["planned_site"]
+        card.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F1F5F9")),
+            ("BOX", (0, 0), (-1, -1), .4, colors.HexColor("#64748B")),
+            ("LINEBELOW", (0, 0), (-1, 0), .45, colors.HexColor("#64748B")),
+            *(([("INNERGRID", (0, 1), (-1, -1), .3,
+                  colors.HexColor("#CBD5E1"))]) if len(data) > 2 else []),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        return card
+
+    @staticmethod
+    def _build_planned_work_report_story(
+        *,
+        report: PatrolReportPdfPlannedWorkReport,
+        styles: Mapping[str, ParagraphStyle],
+        include_images: bool,
+        unit_title: str = "",
+    ) -> list[Any]:
+        """Render saved sections 1–7 directly BELOW the visit/photo table.
+
+        Each small block remains independently paginatable. A two-column band
+        can be moved whole if the first PDF page is nearly full; larger reports
+        keep flowing onto following pages without clipping.
+        """
+        unit = PatrolReportPdfService
+        width = unit.PLANNED_COLUMN_WIDTH_MM * mm
+        gap = unit.PLANNED_COLUMN_GAP_MM * mm
+        items_by_section: dict[int, list[PatrolReportPdfPlannedItem]] = {
+            number: [] for number in range(1, 8)
+        }
+        for item in report.items:
+            if item.section_no in items_by_section:
+                items_by_section[item.section_no].append(item)
+        for rows in items_by_section.values():
+            rows.sort(key=lambda item: (item.sequence_no, item.item_id))
+
+        titles = {
+            1: "1. ยอดรวมกำลังพล",
+            2: "2. การตรวจจุดรักษาการณ์ประจำวัน",
+            3: "3. ตรวจสอบสมุดรายงาน (ระบุสิ่งผิดปกติ)",
+            4: "4. การปฏิบัติหน้าที่ตามข้อปฏิบัติ (ระบุสิ่งที่ผิดปกติ)",
+            5: "5. ทรัพย์สินส่วนราชการของบริษัทฯ (ชำรุด ไม่พร้อมใช้งาน)",
+            6: "6. วิธี (สิ่งที่ให้คำแนะนำและปรับปรุง)",
+            7: "7. สอบถามเหตุการณ์ที่ผ่านมาและอื่น ๆ",
+        }
+        blocks: list[Any] = []
+
+        # Section 1: only headcount rows display numeric personnel totals.
+        count_items = items_by_section[1]
+        counts: list[list[Any]] = [[
+            Paragraph(value, styles["planned_table_header"])
+            for value in ("ลำดับ", "ตำแหน่ง", "รวม", "ขาด", "หน่วย")
+        ]]
+        for item in count_items:
+            counts.append([
+                Paragraph(f"1.{item.sequence_no}", styles["planned_center"]),
+                Paragraph(html.escape(item.section_item), styles["planned_text"]),
+                Paragraph(str(item.total_personnel) if item.total_personnel is not None
+                          else "-", styles["planned_center"]),
+                Paragraph(str(item.absent_personnel) if item.absent_personnel is not None
+                          else "-", styles["planned_absent"]),
+                Paragraph(html.escape(item.unit), styles["planned_center"]),
+            ])
+        headcounts = Table(counts,
+                           colWidths=[11*mm, 34*mm, 12*mm, 13*mm, 22.5*mm],
+                           repeatRows=1, hAlign="LEFT")
+        headcounts.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
+            ("BACKGROUND", (3, 0), (3, 0), colors.HexColor("#C00000")),
+            ("GRID", (0, 0), (-1, -1), .4, colors.HexColor("#4B5563")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        heading = unit._planned_section_heading(titles[1], styles, width, 1)
+        headcount_components: list[Any] = [heading, headcounts]
+        if report.additional_note:
+            note = Table([[Paragraph(
+                "หมายเหตุ : " + html.escape(report.additional_note).replace("\n", "<br/>"),
+                styles["planned_text"],
+            )]], colWidths=[width], hAlign="LEFT")
+            note.setStyle(TableStyle([
+                ("BOX", (0, 0), (-1, -1), .35, colors.HexColor("#4B5563")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]))
+            headcount_components.append(note)
+        blocks.append(Table([[headcount_components]], colWidths=[width],
+                            hAlign="LEFT", style=TableStyle([
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ])))
+
+        section_two = items_by_section[2]
+        heading_two = unit._planned_section_heading(titles[2], styles, width, 2)
+        if not section_two:
+            blocks.append(heading_two)
+        else:
+            for site_index, item in enumerate(section_two):
+                # Limit to small groups so an unusually large site's staffing
+                # can flow across pages rather than becoming one giant table.
+                batches = [item.people[i:i + 3]
+                           for i in range(0, len(item.people), 3)] or [()]
+                for batch_index, batch in enumerate(batches):
+                    site_block = unit._planned_site_block(
+                        item=item, people=batch, styles=styles,
+                        include_images=include_images,
+                        continued=(batch_index > 0),
+                    )
+                    if site_index == 0 and batch_index == 0:
+                        group = Table([[ [heading_two, site_block] ]],
+                                      colWidths=[width], hAlign="LEFT")
+                        group.setStyle(TableStyle([
+                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                            ("TOPPADDING", (0, 0), (-1, -1), 0),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                        ]))
+                        blocks.append(group)
+                    else:
+                        blocks.append(site_block)
+
+        for section_no in range(3, 8):
+            rows = items_by_section[section_no]
+            if not rows:
+                continue
+            for index, item in enumerate(rows):
+                detail_text = f"{section_no}.{item.sequence_no} {item.section_item}"
+                if item.item_note:
+                    detail_text += "\n" + item.item_note
+                body = Table([[Paragraph(
+                    html.escape(detail_text).replace("\n", "<br/>"),
+                    styles["planned_text"],
+                )]], colWidths=[width], hAlign="LEFT")
+                body.setStyle(TableStyle([
+                    ("BOX", (0, 0), (-1, -1), .35, colors.HexColor("#9CA3AF")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]))
+                if index == 0:
+                    section_header = unit._planned_section_heading(
+                        titles[section_no], styles, width, section_no,
+                    )
+                    group = Table([[[section_header, body]]],
+                                  colWidths=[width], hAlign="LEFT")
+                    group.setStyle(TableStyle([
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                    ]))
+                    blocks.append(group)
+                else:
+                    blocks.append(body)
+
+        if not blocks:
+            return []
+
+        # The following page's heading is drawn during canvas replay. When
+        # a long planned unit name wraps, reserve enough vertical space above
+        # its continuation columns so the full-size title cannot overlap them.
+        # This reserve does not affect the first page or any outside-plan PDF.
+        heading_sample = (
+            f"{unit_title} (รายงานมีทั้งหมด 9999 หน้า) ข้อมูลหน้าที่ 9999"
+            if unit_title else ""
+        )
+        if heading_sample:
+            _, heading_height = Paragraph(
+                html.escape(heading_sample), styles["planned_unit_title"],
+            ).wrap(2 * width + gap, 100000)
+            # A4 top margin is 7mm plus ReportLab's 6pt frame padding.
+            continuation_title_space = max(
+                0.0,
+                (2.5 * mm + heading_height + 2.0 * mm)
+                - (7 * mm + 6),
+            )
+        else:
+            continuation_title_space = 0.0
+
+        # Planned report only: use the height actually left under this visit's
+        # time/photo table.  Outside-plan report layout is unchanged.
+        return [
+            Spacer(1, 3 * mm),
+            PatrolReportPdfPlannedColumns(
+                blocks,
+                column_width=width,
+                column_gap=gap,
+                continuation_title_space=continuation_title_space,
+            ),
+        ]
+
+    @staticmethod
     def _build_image_detail_story(
         *,
         row: PatrolReportPdfRow,
@@ -3235,11 +4140,19 @@ class PatrolReportPdfService:
                         PatrolReportPdfService._to_pdf_image_or_text(
                             row.check_in_image,
                             styles=styles,
+                            max_height_mm=(
+                                PatrolReportPdfService.PLANNED_VISIT_IMAGE_MAX_HEIGHT_MM
+                                if row.plan_mode == "planned" else None
+                            ),
                         ),
                         "",
                         PatrolReportPdfService._to_pdf_image_or_text(
                             row.check_out_image,
                             styles=styles,
+                            max_height_mm=(
+                                PatrolReportPdfService.PLANNED_VISIT_IMAGE_MAX_HEIGHT_MM
+                                if row.plan_mode == "planned" else None
+                            ),
                         ),
                     ]
                 )
@@ -3259,7 +4172,11 @@ class PatrolReportPdfService:
 
         row_heights: list[Any] = [None] * len(detail_data)
         if image_row_index is not None:
-            row_heights[image_row_index] = 42 * mm
+            row_heights[image_row_index] = (
+                PatrolReportPdfService.PLANNED_VISIT_IMAGE_ROW_HEIGHT_MM * mm
+                if row.plan_mode == "planned"
+                else 42 * mm
+            )
 
         detail_table = Table(
             detail_data,
@@ -3375,10 +4292,28 @@ class PatrolReportPdfService:
 
         detail_table.setStyle(TableStyle(table_commands))
 
+        # Save a zero-size marker for every detail row so that the numbered
+        # canvas can distinguish unit page ranges (also in mixed-mode exports).
+        # Only planned reports use the new per-unit page heading.
+        planned_page_heading = (
+            row.plan_mode == "planned" and row.planned_work_report is not None
+        )
+        title_flowable: Any = (
+            PatrolReportPdfPlannedUnitTitle(
+                unit_key=row.number, title=title, style=styles["planned_unit_title"],
+            )
+            if planned_page_heading
+            else Paragraph(html.escape(title), styles["section_title"])
+        )
         story: list[Any] = [
             KeepTogether(
                 [
-                    Paragraph(html.escape(title), styles["section_title"]),
+                    PatrolReportPdfUnitStart(
+                        unit_key=row.number,
+                        title=title,
+                        is_planned=planned_page_heading,
+                    ),
+                    title_flowable,
                     Spacer(1, 1.5 * mm),
                     detail_table,
                 ]
@@ -3391,6 +4326,18 @@ class PatrolReportPdfService:
                 PatrolReportPdfService._build_call_record_story(
                     row=row,
                     styles=styles,
+                )
+            )
+
+        # ReportLab flows these blocks immediately after the visit table,
+        # without a new PageBreak and without affecting outside-plan content.
+        if row.plan_mode == "planned" and row.planned_work_report is not None:
+            story.extend(
+                PatrolReportPdfService._build_planned_work_report_story(
+                    report=row.planned_work_report,
+                    styles=styles,
+                    include_images=row.planned_include_images,
+                    unit_title=title,
                 )
             )
 
@@ -3675,6 +4622,7 @@ class PatrolReportPdfService:
         value: str | None,
         *,
         styles: Mapping[str, ParagraphStyle],
+        max_height_mm: float | None = None,
     ) -> Any:
         image_bytes = PatrolReportPdfService._read_image_bytes(value)
 
@@ -3684,7 +4632,7 @@ class PatrolReportPdfService:
         try:
             compressed_bytes = (
                 PatrolReportPdfService._prepare_image_bytes_for_pdf(
-                    image_bytes
+                    image_bytes, max_height_mm=max_height_mm,
                 )
             )
             image_buffer = io.BytesIO(compressed_bytes)
@@ -3694,7 +4642,8 @@ class PatrolReportPdfService:
             pdf_image._source_buffer = image_buffer  # type: ignore[attr-defined]
             pdf_image._restrictSize(
                 PatrolReportPdfService.IMAGE_MAX_WIDTH_MM * mm,
-                PatrolReportPdfService.IMAGE_MAX_HEIGHT_MM * mm,
+                (max_height_mm if max_height_mm is not None
+                 else PatrolReportPdfService.IMAGE_MAX_HEIGHT_MM) * mm,
             )
             return pdf_image
         except Exception:
@@ -3705,7 +4654,9 @@ class PatrolReportPdfService:
             )
 
     @staticmethod
-    def _prepare_image_bytes_for_pdf(image_bytes: bytes) -> bytes:
+    def _prepare_image_bytes_for_pdf(
+        image_bytes: bytes, *, max_height_mm: float | None = None,
+    ) -> bytes:
         """
         ย่อและบีบอัดสำเนารูปสำหรับฝังใน PDF ด้วย pyvips
 
@@ -3725,7 +4676,8 @@ class PatrolReportPdfService:
         max_height_px = max(
             1,
             round(
-                PatrolReportPdfService.IMAGE_MAX_HEIGHT_MM
+                (max_height_mm if max_height_mm is not None
+                 else PatrolReportPdfService.IMAGE_MAX_HEIGHT_MM)
                 / 25.4
                 * PatrolReportPdfService.PDF_IMAGE_DPI
             ),
@@ -4615,6 +5567,17 @@ class PatrolReportPdfService:
                 spaceBefore=0,
                 spaceAfter=0,
             ),
+            "planned_unit_title": ParagraphStyle(
+                "PatrolReportPlannedUnitTitle",
+                parent=base_styles["Heading2"],
+                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_UNIT_TITLE_FONT_SIZE,
+                leading=PatrolReportPdfService.PLANNED_UNIT_TITLE_LEADING,
+                alignment=TA_LEFT,
+                textColor=colors.HexColor("#1E3A8A"),
+                spaceBefore=0,
+                spaceAfter=0,
+            ),
             "header_cell": ParagraphStyle(
                 "PatrolReportHeaderCell",
                 parent=base_styles["Normal"],
@@ -4758,6 +5721,63 @@ class PatrolReportPdfService:
                 textColor=colors.HexColor("#64748B"),
             ),
         }
+
+        # Planned work-report styles: separate from existing image/unplanned styles.
+        styles.update({
+            "planned_section": ParagraphStyle(
+                "PlannedReportBlueSection",
+                parent=base_styles["Normal"],
+                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_HEADING_FONT_SIZE,
+                leading=PatrolReportPdfService.PLANNED_HEADING_LEADING,
+                textColor=colors.white,
+                alignment=TA_LEFT,
+            ),
+            "planned_site": ParagraphStyle(
+                "PlannedReportSiteHeading",
+                parent=base_styles["Normal"],
+                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_HEADING_FONT_SIZE,
+                leading=PatrolReportPdfService.PLANNED_HEADING_LEADING,
+            ),
+            "planned_text": ParagraphStyle(
+                "PlannedReportItemText",
+                parent=base_styles["Normal"],
+                fontName=PatrolReportPdfService.FONT_REGULAR_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_FONT_SIZE,
+                leading=PatrolReportPdfService.PLANNED_FONT_LEADING,
+                alignment=TA_LEFT,
+            ),
+            "planned_center": ParagraphStyle(
+                "PlannedReportCenter",
+                parent=base_styles["Normal"],
+                fontName=PatrolReportPdfService.FONT_REGULAR_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_FONT_SIZE,
+                leading=PatrolReportPdfService.PLANNED_FONT_LEADING,
+                alignment=TA_CENTER,
+            ),
+            "planned_table_header": ParagraphStyle(
+                "PlannedReportHeadcountHeader",
+                parent=base_styles["Normal"],
+                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_FONT_SIZE - 0.5,
+                leading=PatrolReportPdfService.PLANNED_FONT_LEADING,
+                alignment=TA_CENTER,
+            ),
+            "planned_absent": ParagraphStyle(
+                "PlannedReportAbsent",
+                parent=base_styles["Normal"],
+                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_FONT_SIZE,
+                leading=PatrolReportPdfService.PLANNED_FONT_LEADING,
+                alignment=TA_CENTER,
+                textColor=colors.HexColor("#C00000"),
+            ),
+        })
+        styles["planned_section_yellow"] = styles["planned_section"].clone(
+            "PlannedReportYellowSection",
+            textColor=colors.HexColor("#111827"),
+        )
 
         # เปิด OpenType shaping สำหรับข้อความภาษาไทย
         # เพื่อจัดตำแหน่งสระและวรรณยุกต์ให้สัมพันธ์กับพยัญชนะอย่างถูกต้อง

@@ -2,6 +2,10 @@
 
 import { api } from "../lib/api";
 import type {
+  GuardDutyShift,
+  OnPlanReportDraft,
+} from "../pages/Attendance/RecorPlan/RecorPlan";
+import type {
   WorkReportAction,
   WorkReportCreate,
   WorkReportDetailAction,
@@ -57,6 +61,46 @@ export type SaveWorkReportItemImagesPayload = {
   deleted_image_ids?: number[];
 };
 
+/** ข้อมูลสร้างหัวรายงานตามแผน โดยไม่ส่ง purpose_selections ของรายงานนอกแผน */
+export type PlannedWorkReportCreate = {
+  time_record_id: number;
+  guard_shift_id: number;
+};
+
+/**
+ * Backend ใช้ WorkReportResponse เป็น response_model ของรายงานตามแผน
+ * บางรุ่นอาจยังไม่ส่ง report_type / guard_shift_id ใน Response
+ */
+export type PlannedWorkReportResponse = WorkReportResponse & {
+  report_type?: "planned";
+  guard_shift_id?: number | null;
+};
+
+export type PlannedWorkReportDraftSave = Omit<OnPlanReportDraft, "guardDutyShift"> & {
+  guardDutyShift: GuardDutyShift;
+  updated_by: string;
+};
+
+/** PATCH ส่งเฉพาะหัวข้อที่แก้: แต่ละหัวข้อ/จุดที่ส่งมาเป็นรายการทั้งหมดของส่วนนั้น */
+export type PlannedWorkReportDraftPatch = {
+  guardDutyShift: GuardDutyShift;
+  updated_by: string;
+  headcounts?: OnPlanReportDraft["headcounts"];
+  headcountNote?: string;
+  sections?: Partial<OnPlanReportDraft["sections"]>;
+  siteDetails?: OnPlanReportDraft["siteDetails"];
+  siteAccessPermissions?: Record<
+    string,
+    NonNullable<OnPlanReportDraft["siteAccessPermissions"]>[string] | null
+  >;
+};
+
+export type PlannedGuardShiftChange = {
+  expected_guard_duty_shift: GuardDutyShift;
+  guard_duty_shift: GuardDutyShift;
+  updated_by: string;
+};
+
 export const workReportService = {
   /**
    * Master Data: วัตถุประสงค์การเข้าหน่วยงาน
@@ -106,10 +150,84 @@ export const workReportService = {
    * ถ้ามีอยู่แล้วจะคืนรายการเดิม
    *
    * POST /api/work-reports/time-record/{time_record_id}/ensure
+   * ใช้กับรายงานนอกแผนเท่านั้น
    */
   ensureWorkReportByTimeRecordId(timeRecordId: number) {
     return api.post<WorkReportResponse>(
       `${WORK_REPORT_BASE_PATH}/time-record/${timeRecordId}/ensure`,
+    );
+  },
+
+  /**
+   * สร้างหัวรายงานตามแผน และให้ Backend ออก document_no
+   * POST /api/work-reports/planned
+   *
+   * เรียกหลัง Lookup A/B/C สำเร็จและรู้ guard_shift_id จริงแล้วเท่านั้น
+   * ห้ามใช้ time_record.shift_id ของสายตรวจแทน guard_shift_id
+   * Backend บังคับ time_record_id ไม่ซ้ำ; หากมีรายงานแล้วจะตอบ 409
+   * การสร้างนี้ยังไม่บันทึกรายการหัวข้อ 1-7
+   */
+  createPlannedWorkReport(payload: PlannedWorkReportCreate) {
+    return api.post<PlannedWorkReportResponse>(
+      `${WORK_REPORT_BASE_PATH}/planned`,
+      payload,
+    );
+  },
+
+  /**
+   * อ่านหัวรายงานตามแผนผ่าน time_record_id
+   * GET /api/work-reports/planned/time-record/{time_record_id}
+   * 404 หมายถึงยังไม่มีหัวรายงานตามแผน (ไม่สร้างอัตโนมัติ)
+   */
+  getPlannedWorkReportByTimeRecordId(
+    timeRecordId: number,
+    includeDeleted = false,
+  ) {
+    return api.get<PlannedWorkReportResponse>(
+      `${WORK_REPORT_BASE_PATH}/planned/time-record/${timeRecordId}`,
+      { include_deleted: includeDeleted },
+    );
+  },
+
+  /** บันทึกหัวข้อ 1–7 ของรายงานตามแผนในรายการลงเวลาเดิม */
+  savePlannedReportDraft(
+    timeRecordId: number,
+    payload: PlannedWorkReportDraftSave,
+  ) {
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id ที่ถูกต้องสำหรับบันทึกรายงานตามแผน");
+    }
+    return api.put<PlannedWorkReportResponse>(
+      `${WORK_REPORT_BASE_PATH}/planned/time-record/${timeRecordId}/draft`,
+      payload,
+    );
+  },
+
+  /** บันทึกเฉพาะส่วนที่ส่งมา โดยไม่เปลี่ยนหัวข้อหรือจุดอื่น */
+  patchPlannedReportDraft(
+    timeRecordId: number,
+    payload: PlannedWorkReportDraftPatch,
+  ) {
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id ที่ถูกต้องสำหรับบันทึกรายงานตามแผน");
+    }
+    return api.patch<PlannedWorkReportResponse>(
+      `${WORK_REPORT_BASE_PATH}/planned/time-record/${timeRecordId}/draft`,
+      payload,
+    );
+  },
+
+  /** ยืนยันแก้ผลัดของรายงานเดิม โดยคงเลขเอกสารและรายการเดิม */
+  changePlannedReportGuardShift(
+    timeRecordId: number,
+    payload: PlannedGuardShiftChange,
+  ) {
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id ที่ถูกต้องสำหรับแก้ผลัด รปภ.");
+    }
+    return api.patch<PlannedWorkReportResponse>(
+      `${WORK_REPORT_BASE_PATH}/planned/time-record/${timeRecordId}/guard-shift`,
+      payload,
     );
   },
 
