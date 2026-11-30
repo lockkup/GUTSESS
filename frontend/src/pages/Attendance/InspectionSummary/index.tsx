@@ -1,7 +1,7 @@
 // src/pages/Attendance/InspectionSummary/index.tsx
-// MO-AO-F008 — แสดงข้อมูลจริงจาก API; โครงหน้าและ PDF เดิม
+// MO-AO-F008 — แสดงข้อมูลจริงจาก API และ PDF Export Job
 
-import { Fragment, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowLeft,
@@ -13,10 +13,12 @@ import {
   inspectionSummaryService,
   type InspectionSummaryDay,
   type InspectionSummaryEvent,
+  type InspectionSummaryExportResponse,
   type InspectionSummaryFilterOptions,
   type InspectionSummaryResponse,
   type InspectionSummaryRulePeriod,
 } from "@/services/inspectionSummary.service";
+import LoadingModal from "@/components/LoadingModal";
 import styles from "./InspectionSummary.module.css";
 
 export type InspectionSummaryRow = {
@@ -1604,6 +1606,31 @@ function getShiftCellLabel(status: InspectionCellStatus): string {
   return "ไม่มีแผนหรือสถานะแสดง";
 }
 
+// ใช้รหัสพนักงานจากข้อมูล Login เดิมเป็น requested_by / updated_by เท่านั้น
+// การยืนยันตัวตนและสิทธิ์ของ Export Job เป็นหน้าที่ของ Backend
+function getExportEmployeeCode(): string {
+  try {
+    const raw = localStorage.getItem("auth_employee");
+    if (raw) {
+      const employee = JSON.parse(raw) as { employee_code?: unknown } | null;
+      if (typeof employee?.employee_code === "string" && employee.employee_code.trim()) {
+        return employee.employee_code.trim();
+      }
+    }
+  } catch {
+    // รองรับ session เดิมที่เก็บรหัสพนักงานแยกไว้
+  }
+  return localStorage.getItem("emp_code")?.trim() ?? "";
+}
+
+function isPendingExport(job: InspectionSummaryExportResponse | null): boolean {
+  return job?.job_status === "queued" || job?.job_status === "processing";
+}
+
+function exportErrorMessage(reason: unknown, fallback: string): string {
+  return reason instanceof Error ? reason.message : fallback;
+}
+
 export default function InspectionSummary({ onBack, rows }: Props) {
   const [draftFilters, setDraftFilters] = useState<ReportFilters>(getDefaultFilters);
   // null = ยังไม่กดค้นหา จึงยังไม่ดึงหรือแสดงข้อมูลรายงาน
@@ -1614,6 +1641,81 @@ export default function InspectionSummary({ onBack, rows }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [exportJob, setExportJob] = useState<InspectionSummaryExportResponse | null>(null);
+  const [exportAction, setExportAction] = useState<"create" | "download" | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [pollPaused, setPollPaused] = useState(false);
+  const exportActionRef = useRef(false);
+  const mountedRef = useRef(false);
+  const attemptedDownloadRef = useRef<number | null>(null);
+  const pendingExport = isPendingExport(exportJob);
+  const pendingExportId = pendingExport ? exportJob?.report_export_job_id : undefined;
+  const exportBusy = exportAction !== null || pendingExport;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  // Poll ทีละ request ไม่ยิงซ้อน และหยุดเมื่อออกจากหน้า/Job สิ้นสุด
+  useEffect(() => {
+    if (pendingExportId === undefined || exportAction !== null || pollPaused) return;
+    let alive = true;
+    let timer: number | undefined;
+    async function poll() {
+      try {
+        const job = await inspectionSummaryService.getExportStatus(pendingExportId!);
+        if (!alive || exportActionRef.current) return;
+        setExportJob(job);
+        setExportError(null);
+        if (isPendingExport(job)) timer = window.setTimeout(() => { void poll(); }, 1500);
+      } catch (reason: unknown) {
+        if (!alive || exportActionRef.current) return;
+        setExportError(exportErrorMessage(reason, "ตรวจสอบสถานะ PDF ไม่สำเร็จ"));
+        setPollPaused(true);
+      }
+    }
+    void poll();
+    return () => {
+      alive = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [pendingExportId, exportAction, pollPaused]);
+
+  // ดาวน์โหลดเพียงครั้งเดียวอัตโนมัติเมื่อ Worker สร้างไฟล์เสร็จ
+  useEffect(() => {
+    if (exportJob?.job_status !== "completed" || exportAction !== null ||
+        exportActionRef.current || attemptedDownloadRef.current === exportJob.report_export_job_id) return;
+    const job = exportJob;
+    attemptedDownloadRef.current = job.report_export_job_id;
+    exportActionRef.current = true;
+    setExportAction("download");
+    setExportError(null);
+    void (async () => {
+      try {
+        const blob = await inspectionSummaryService.downloadExport(job.report_export_job_id);
+        if (!mountedRef.current) return;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = job.download_filename || "MO-AO-F008.pdf";
+        document.body.appendChild(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+      } catch (reason: unknown) {
+        if (mountedRef.current) {
+          setExportError(exportErrorMessage(reason, "ดาวน์โหลด PDF ไม่สำเร็จ กรุณาสร้างไฟล์ใหม่"));
+        }
+      } finally {
+        exportActionRef.current = false;
+        if (mountedRef.current) setExportAction(null);
+      }
+    })();
+  }, [exportJob, exportAction]);
   const currentFilters = appliedFilters ?? draftFilters;
   const month = Number(currentFilters.month);
   const year = Number(currentFilters.year);
@@ -1704,6 +1806,55 @@ export default function InspectionSummary({ onBack, rows }: Props) {
     : (isStatic ? displayedRows.length : (report?.total ?? 0));
   const totalPages = isStatic ? 1 : Math.max(1, report?.total_pages ?? 1);
 
+  async function handleExportPdf() {
+    if (exportActionRef.current || exportBusy || loading || error || isStatic ||
+        !appliedFilters || !report || total <= 0) return;
+    const requestedBy = getExportEmployeeCode();
+    if (!requestedBy) {
+      setExportError("ไม่พบรหัสพนักงาน กรุณาเข้าสู่ระบบใหม่");
+      return;
+    }
+    // ใช้เงื่อนไขที่ค้นหาจริง ไม่ใช้ draftFilters และไม่จำกัด page/page_size
+    const filters = {
+      month: Number(appliedFilters.month),
+      year: Number(appliedFilters.year) - 543,
+      department_id: Number(appliedFilters.field),
+      division_id: Number(appliedFilters.division),
+      route_id: appliedFilters.route && appliedFilters.route !== "all"
+        ? Number(appliedFilters.route) : null,
+      contract_code: appliedFilters.unitCode.trim() || null,
+    };
+    exportActionRef.current = true;
+    setExportAction("create");
+    setExportError(null);
+    setPollPaused(false);
+    setExportJob(null);
+    attemptedDownloadRef.current = null;
+    try {
+      const job = await inspectionSummaryService.createExport({
+        filters, requested_by: requestedBy,
+      });
+      if (mountedRef.current) setExportJob(job);
+    } catch (reason: unknown) {
+      if (mountedRef.current) setExportError(exportErrorMessage(reason, "สร้าง PDF Job ไม่สำเร็จ"));
+    } finally {
+      exportActionRef.current = false;
+      if (mountedRef.current) setExportAction(null);
+    }
+  }
+
+  // แสดงความคืบหน้าที่ปุ่ม PDF เหมือน PatrolReport เดิม
+  const exportButtonText = exportAction === "download" ? "กำลังดาวน์โหลด PDF..." :
+    pendingExport && pollPaused ? "รอตรวจสอบสถานะ PDF..." :
+    exportJob?.job_status === "processing" && exportJob.progress_total > 0
+      ? `กำลังสร้าง ${exportJob.progress_current}/${exportJob.progress_total}` :
+    exportBusy ? "กำลังสร้าง PDF..." : "ดาวน์โหลด PDF";
+
+  const exportStatusError = exportJob?.job_status === "failed"
+    ? (exportJob.error_message || "สร้าง PDF ไม่สำเร็จ")
+    : exportJob?.job_status === "cancelled" ? "ยกเลิกการสร้าง PDF แล้ว"
+    : exportJob?.job_status === "expired" ? "ไฟล์ PDF หมดอายุ กรุณาสร้างใหม่" : null;
+
   function updateFilter(key: keyof ReportFilters, value: string) {
     setDraftFilters((previous) => {
       if (key === "field") return { ...previous, field: value, division: "", route: "", unitCode: "" };
@@ -1715,6 +1866,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
 
   function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (exportBusy || loading) return;
     setPage(1);
 
     // ต้องเลือกภาคและเขตก่อน จึงอนุญาตให้เรียก API รายงาน
@@ -1727,10 +1879,13 @@ export default function InspectionSummary({ onBack, rows }: Props) {
       return;
     }
 
+    if (rows === undefined) setLoading(true);
+    setReport(null);
     setAppliedFilters({ ...draftFilters });
   }
 
   function handleReset() {
+    if (exportBusy || loading) return;
     setDraftFilters(getDefaultFilters());
     setPage(1);
     setAppliedFilters(null);
@@ -1741,6 +1896,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
 
   return (
     <main className={styles.page}>
+      <LoadingModal isOpen={loading} message="กำลังโหลดข้อมูล..." />
       <div className={styles.container}>
         <header className={styles.pageHeader}>
           <div className={styles.headingContent}>
@@ -1857,10 +2013,10 @@ export default function InspectionSummary({ onBack, rows }: Props) {
               </label>
             </div>
             <div className={styles.filterActions}>
-              <button type="submit" className={styles.searchButton}>
+              <button type="submit" className={styles.searchButton} disabled={exportBusy || loading}>
                 <FontAwesomeIcon icon={faMagnifyingGlass} /> ค้นหา
               </button>
-              <button type="button" className={styles.resetButton} onClick={handleReset}>
+              <button type="button" className={styles.resetButton} onClick={handleReset} disabled={exportBusy || loading}>
                 <FontAwesomeIcon icon={faRotateLeft} /> ล้างค่า
               </button>
             </div>
@@ -1868,7 +2024,6 @@ export default function InspectionSummary({ onBack, rows }: Props) {
         </section>
 
         {error && <p role="alert" className={styles.loadError}>{error}</p>}
-        {loading && <p className={styles.loadingText}>กำลังโหลดข้อมูลรายงาน...</p>}
 
         <section className={styles.card} aria-labelledby="inspection-table-title">
           <div className={styles.tableToolbar}>
@@ -1892,12 +2047,27 @@ export default function InspectionSummary({ onBack, rows }: Props) {
             <button
               type="button"
               className={styles.pdfButton}
-              disabled
-              title="ยังไม่ได้เชื่อมต่อการส่งออก PDF"
+              disabled={exportBusy || loading || Boolean(error) || isStatic || !appliedFilters || !report || total <= 0}
+              onClick={() => { void handleExportPdf(); }}
+              title="ส่งออกข้อมูลทั้งหมดตามเงื่อนไขที่ค้นหา"
             >
-              <FontAwesomeIcon icon={faFilePdf} /> ดาวน์โหลด PDF
+              <FontAwesomeIcon icon={faFilePdf} /> <span aria-live="polite">{exportButtonText}</span>
             </button>
           </div>
+          {(exportStatusError || exportError || (pendingExport && pollPaused)) && (
+            <div className={styles.previewNotice} style={{ marginBottom: 12 }}>
+              {exportStatusError && <p role="alert" className={styles.loadError}>{exportStatusError}</p>}
+              {exportError && <p role="alert" className={styles.loadError}>{exportError}</p>}
+              {pendingExport && pollPaused && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                  <button type="button" className={styles.searchButton}
+                    disabled={exportAction !== null} onClick={() => { setExportError(null); setPollPaused(false); }}>
+                    ตรวจสอบสถานะอีกครั้ง
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <div
             className={styles.tableScroll}
@@ -2210,7 +2380,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                 </span>
               ))}
             </div>
-            <div style={{ marginTop: 8, color: "#000000" }}>ไม่มีแผน = ช่องว่าง · PDF ยังไม่เชื่อมต่อ</div>
+            <div style={{ marginTop: 8, color: "#000000" }}>ไม่มีแผน = ช่องว่าง</div>
           </div>
         </section>
       </div>

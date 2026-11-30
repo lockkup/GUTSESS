@@ -18,8 +18,15 @@ from sqlalchemy.orm import Session
 
 from app.core import get_db
 from app.models.report_export_job import ReportExportJob
+from app.schemas.inspection_summary_export import InspectionSummaryExportFilter
 from app.schemas.patrol_report_export import PatrolReportExportFilter
 from app.services.patrol_report_export import PatrolReportExportService
+from app.services.inspection_summary_pdf_service import (
+    InspectionSummaryPdfBuildError,
+    InspectionSummaryPdfCancelledError,
+    InspectionSummaryPdfNoDataError,
+    InspectionSummaryPdfService,
+)
 from app.services.patrol_report_pdf_service import (
     PatrolReportPdfBuildError,
     PatrolReportPdfCancelledError,
@@ -30,6 +37,8 @@ from app.services.patrol_report_pdf_service import (
 logger = logging.getLogger("guts_ess.patrol_report_export_worker")
 
 REPORT_TYPE_PATROL = "patrol_report"
+REPORT_TYPE_INSPECTION_SUMMARY = "inspection_summary"
+SUPPORTED_REPORT_TYPES = (REPORT_TYPE_PATROL, REPORT_TYPE_INSPECTION_SUMMARY)
 
 STATUS_QUEUED = "queued"
 STATUS_PROCESSING = "processing"
@@ -160,7 +169,10 @@ def get_export_root() -> Path:
     return export_root.resolve()
 
 
-def build_relative_output_path(report_export_job_id: int) -> Path:
+def build_relative_output_path(
+    report_export_job_id: int,
+    report_type: str = REPORT_TYPE_PATROL,
+) -> Path:
     """
     เก็บ PDF แยกตามปี/เดือน ลดจำนวนไฟล์ใน folder เดียวกัน และไม่เก็บ
     absolute path ลงฐานข้อมูล.
@@ -168,12 +180,19 @@ def build_relative_output_path(report_export_job_id: int) -> Path:
 
     generated_at = now_local()
 
+    if report_type == REPORT_TYPE_PATROL:
+        directory = "patrol_reports"
+    elif report_type == REPORT_TYPE_INSPECTION_SUMMARY:
+        directory = "inspection_summaries"
+    else:
+        raise ValueError(f"Unsupported report type: {report_type}")
+
     filename = (
-        f"patrol_report_job_{report_export_job_id}_"
+        f"{report_type}_job_{report_export_job_id}_"
         f"{generated_at:%Y%m%d_%H%M%S}.pdf"
     )
 
-    return Path("patrol_reports") / f"{generated_at:%Y}" / f"{generated_at:%m}" / filename
+    return Path(directory) / f"{generated_at:%Y}" / f"{generated_at:%m}" / filename
 
 
 def remove_file_if_exists(path: Path) -> None:
@@ -202,7 +221,7 @@ def claim_next_export_job() -> ClaimedExportJob | None:
             statement = (
                 select(ReportExportJob)
                 .where(
-                    ReportExportJob.report_type == REPORT_TYPE_PATROL,
+                    ReportExportJob.report_type.in_(SUPPORTED_REPORT_TYPES),
                     ReportExportJob.queue_key == queue_key,
                     ReportExportJob.job_status == STATUS_QUEUED,
                     ReportExportJob.mark_flag.is_(False),
@@ -417,7 +436,7 @@ def process_claimed_export_job(
     Return True เมื่อเริ่มประมวลผล Job แล้ว ไม่ว่าจะ completed/failed/cancelled.
     """
 
-    if claimed_job.report_type != REPORT_TYPE_PATROL:
+    if claimed_job.report_type not in SUPPORTED_REPORT_TYPES:
         mark_job_failed(
             claimed_job,
             safe_error_message="ไม่รองรับประเภทรายงานนี้",
@@ -426,13 +445,19 @@ def process_claimed_export_job(
 
     relative_output_path = build_relative_output_path(
         claimed_job.report_export_job_id,
+        claimed_job.report_type,
     )
     output_file = get_export_root() / relative_output_path
 
     try:
-        filters = PatrolReportExportFilter.model_validate(
-            claimed_job.filters_json,
-        )
+        if claimed_job.report_type == REPORT_TYPE_PATROL:
+            filters = PatrolReportExportFilter.model_validate(
+                claimed_job.filters_json,
+            )
+        else:
+            filters = InspectionSummaryExportFilter.model_validate(
+                claimed_job.filters_json,
+            )
     except Exception:
         logger.exception(
             "Job %s มี filters_json ไม่ถูกต้อง",
@@ -446,22 +471,35 @@ def process_claimed_export_job(
 
     try:
         with db_session() as db:
-            build_result = PatrolReportPdfService.build_patrol_report_pdf(
-                db=db,
-                filters=filters,
-                include_images=claimed_job.include_images,
-                output_path=output_file,
-                progress_callback=lambda current, total: update_progress(
-                    claimed_job.report_export_job_id,
-                    queue_key=claimed_job.queue_key,
-                    current=current,
-                    total=total,
-                ),
-                is_cancelled=lambda: is_job_cancelled(
-                    claimed_job.report_export_job_id,
-                    queue_key=claimed_job.queue_key,
-                ),
+            progress_callback = lambda current, total: update_progress(
+                claimed_job.report_export_job_id,
+                queue_key=claimed_job.queue_key,
+                current=current,
+                total=total,
             )
+            cancelled_callback = lambda: is_job_cancelled(
+                claimed_job.report_export_job_id,
+                queue_key=claimed_job.queue_key,
+            )
+
+            if claimed_job.report_type == REPORT_TYPE_PATROL:
+                build_result = PatrolReportPdfService.build_patrol_report_pdf(
+                    db=db,
+                    filters=filters,
+                    include_images=claimed_job.include_images,
+                    output_path=output_file,
+                    progress_callback=progress_callback,
+                    is_cancelled=cancelled_callback,
+                )
+            else:
+                build_result = InspectionSummaryPdfService.build_inspection_summary_pdf(
+                    db=db,
+                    filters=filters,
+                    include_images=False,
+                    output_path=output_file,
+                    progress_callback=progress_callback,
+                    is_cancelled=cancelled_callback,
+                )
 
         finalized = finish_completed_job(
             claimed_job,
@@ -485,14 +523,14 @@ def process_claimed_export_job(
                 claimed_job.report_export_job_id,
             )
 
-    except PatrolReportPdfCancelledError:
+    except (PatrolReportPdfCancelledError, InspectionSummaryPdfCancelledError):
         remove_file_if_exists(output_file)
         logger.info(
             "ยกเลิกการสร้าง PDF: job_id=%s",
             claimed_job.report_export_job_id,
         )
 
-    except PatrolReportPdfNoDataError as exc:
+    except (PatrolReportPdfNoDataError, InspectionSummaryPdfNoDataError) as exc:
         remove_file_if_exists(output_file)
         logger.info(
             "ไม่พบข้อมูลสำหรับ PDF: job_id=%s",
@@ -503,7 +541,7 @@ def process_claimed_export_job(
             safe_error_message=str(exc),
         )
 
-    except PatrolReportPdfBuildError:
+    except (PatrolReportPdfBuildError, InspectionSummaryPdfBuildError):
         remove_file_if_exists(output_file)
         logger.exception(
             "สร้าง PDF ไม่สำเร็จ: job_id=%s",
@@ -537,9 +575,10 @@ def process_one_export_job(*, retention_hours: int) -> bool:
         return False
 
     logger.info(
-        "เริ่มสร้าง PDF: job_id=%s queue_key=%s",
+        "เริ่มสร้าง PDF: job_id=%s queue_key=%s report_type=%s",
         claimed_job.report_export_job_id,
         claimed_job.queue_key,
+        claimed_job.report_type,
     )
 
     process_claimed_export_job(

@@ -128,6 +128,8 @@ class PatrolReportExportService:
         statement = select(ReportExportJob).where(
             ReportExportJob.queue_key
             == PatrolReportExportService.get_report_export_queue_key(),
+            ReportExportJob.report_type
+            == PatrolReportExportService.REPORT_TYPE_PATROL,
         )
 
         if not include_deleted:
@@ -348,6 +350,8 @@ class PatrolReportExportService:
             ReportExportJob.report_export_job_id == export_job_id,
             ReportExportJob.queue_key
             == PatrolReportExportService.get_report_export_queue_key(),
+            ReportExportJob.report_type
+            == PatrolReportExportService.REPORT_TYPE_PATROL,
         )
 
         if not include_deleted:

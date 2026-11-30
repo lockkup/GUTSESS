@@ -103,6 +103,14 @@ from app.schemas.inspection_summary import (
     InspectionSummaryRow,
 )
 
+from app.schemas.inspection_summary_export import (
+    InspectionSummaryExportAction,
+    InspectionSummaryExportCreate,
+    InspectionSummaryExportFilter,
+    InspectionSummaryExportResponse,
+    InspectionSummaryExportType,
+)
+
 from app.schemas.patrol_report_export import (
     PatrolReportExportAction,
     PatrolReportExportCreate,
@@ -347,6 +355,11 @@ __all__ = [
     "InspectionSummaryFilterOptionsResponse",
     "InspectionSummaryResponse",
     "InspectionSummaryRow",
+    "InspectionSummaryExportAction",
+    "InspectionSummaryExportCreate",
+    "InspectionSummaryExportFilter",
+    "InspectionSummaryExportResponse",
+    "InspectionSummaryExportType",
     "PatrolReportResponse",
     "PatrolStatus",
     "PatrolReportExportAction",

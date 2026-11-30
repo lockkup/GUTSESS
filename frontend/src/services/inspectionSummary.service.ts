@@ -1,9 +1,10 @@
 // src/services/inspectionSummary.service.ts
-// MO-AO-F008 - Inspection Summary (read-only)
+// MO-AO-F008 - Inspection Summary / PDF Export
 
-import { api, type QueryParams } from "../lib/api";
+import { api, API_ORIGIN, type QueryParams } from "../lib/api";
 
 const INSPECTION_SUMMARY_BASE_PATH = "/inspection-summary";
+const EXPORTS_PATH = `${INSPECTION_SUMMARY_BASE_PATH}/exports`;
 
 // ============================================================
 // Filter Options
@@ -144,6 +145,138 @@ export type InspectionSummaryParams = {
 };
 
 // ============================================================
+// PDF Export Jobs
+// ============================================================
+
+export type InspectionSummaryExportJobStatus =
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "expired";
+
+export type InspectionSummaryExportFilters = {
+  month: number;
+  year: number; // ค.ศ.
+  department_id: number;
+  division_id: number;
+  route_id?: number | null;
+  contract_code?: string | null;
+};
+
+export type InspectionSummaryExportCreate = {
+  filters: InspectionSummaryExportFilters;
+  include_images?: false;
+  requested_by: string;
+};
+
+export type InspectionSummaryExportAction = {
+  updated_by: string;
+};
+
+export type InspectionSummaryExportResponse = {
+  report_export_job_id: number;
+  report_type: "inspection_summary";
+  queue_key?: string;
+  filters_json: InspectionSummaryExportFilters;
+  include_images: boolean;
+  job_status: InspectionSummaryExportJobStatus;
+  progress_current: number;
+  progress_total: number;
+  download_filename: string | null;
+  file_size_bytes: number | null;
+  error_message: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  expires_at: string | null;
+  requested_by: string;
+  updated_by: string | null;
+  mark_flag: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type InspectionSummaryExportListParams = {
+  skip?: number;
+  limit?: number;
+  requested_by?: string;
+  job_status?: InspectionSummaryExportJobStatus;
+  include_deleted?: boolean;
+};
+
+// ============================================================
+// PDF Export transport (ใช้กลไกระบุผู้ใช้งานเดิมเฉพาะ Local DEV)
+// ไม่แก้ api.ts และไม่ใช้รหัสพนักงานเป็น token ใน Production
+// ============================================================
+
+function getExportHeaders(accept = "application/json"): Headers {
+  const headers = new Headers({ Accept: accept });
+  const token = localStorage.getItem("auth_token") || localStorage.getItem("access_token");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  if (import.meta.env.DEV) {
+    let employeeCode = "";
+    try {
+      const employee = JSON.parse(localStorage.getItem("auth_employee") || "null") as {
+        employee_code?: unknown;
+      } | null;
+      if (typeof employee?.employee_code === "string") {
+        employeeCode = employee.employee_code.trim();
+      }
+    } catch {
+      // รองรับข้อมูล Login เดิม
+    }
+    employeeCode ||= localStorage.getItem("emp_code")?.trim() || "";
+    if (!/^\d{6}$/.test(employeeCode)) {
+      throw new Error("ไม่พบรหัสพนักงานจากข้อมูล Login");
+    }
+    headers.set("X-Employee-Code", employeeCode);
+  }
+  if (API_ORIGIN.includes(".loca.lt")) {
+    headers.set("bypass-tunnel-reminder", "1");
+  }
+  return headers;
+}
+
+async function checkExportResponse(response: Response): Promise<void> {
+  if (response.ok) return;
+  const raw = await response.text();
+  let message = raw;
+  try {
+    const data = JSON.parse(raw);
+    message = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail ?? data);
+  } catch {
+    // Response อาจไม่ใช่ JSON
+  }
+  throw new Error(message || `HTTP ${response.status}`);
+}
+
+async function exportRequest<T>(
+  path: string,
+  method: "GET" | "POST" | "PATCH",
+  body?: unknown,
+  params?: QueryParams,
+): Promise<T> {
+  const headers = getExportHeaders();
+  const url = new URL(`${API_ORIGIN}${path}`);
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value !== undefined && value !== null && value !== "") {
+      url.searchParams.set(key, String(value));
+    }
+  }
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  const response = await fetch(url.toString(), {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  await checkExportResponse(response);
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+// ============================================================
 // Inspection Summary Service
 // ============================================================
 
@@ -181,5 +314,85 @@ export const inspectionSummaryService = {
       `${INSPECTION_SUMMARY_BASE_PATH}/monthly`,
       queryParams,
     );
+  },
+
+  /** สร้าง PDF Job ทั้งรายงาน ไม่ส่ง page / page_size */
+  createExport(payload: InspectionSummaryExportCreate) {
+    return exportRequest<InspectionSummaryExportResponse>(EXPORTS_PATH, "POST", {
+      filters: {
+        month: payload.filters.month,
+        year: payload.filters.year,
+        department_id: payload.filters.department_id,
+        division_id: payload.filters.division_id,
+        route_id: payload.filters.route_id ?? null,
+        contract_code: payload.filters.contract_code?.trim() || null,
+      },
+      include_images: false,
+      requested_by: payload.requested_by,
+    });
+  },
+
+  /** โหลดประวัติ PDF Job ของผู้ใช้ปัจจุบัน */
+  getExports(params: InspectionSummaryExportListParams = {}) {
+    const queryParams: QueryParams = {
+      skip: params.skip,
+      limit: params.limit,
+      requested_by: params.requested_by,
+      job_status: params.job_status,
+      include_deleted: params.include_deleted,
+    };
+
+    return exportRequest<InspectionSummaryExportResponse[]>(EXPORTS_PATH, "GET", undefined, queryParams);
+  },
+
+  /** ตรวจสถานะและความคืบหน้าของ PDF Job */
+  getExportStatus(exportJobId: number, includeDeleted = false) {
+    return exportRequest<InspectionSummaryExportResponse>(
+      `${EXPORTS_PATH}/${exportJobId}`,
+      "GET",
+      undefined,
+      { include_deleted: includeDeleted },
+    );
+  },
+
+  /**
+   * ดาวน์โหลด PDF เป็น Blob เพื่อให้ UI จัดการชื่อไฟล์และการดาวน์โหลด
+   * api.get() เดิมอ่าน response.text() จึงไม่ใช้กับ PDF binary
+   */
+  async downloadExport(exportJobId: number): Promise<Blob> {
+    const response = await fetch(`${API_ORIGIN}${EXPORTS_PATH}/${exportJobId}/download`, {
+      method: "GET",
+      headers: getExportHeaders("application/pdf"),
+    });
+    await checkExportResponse(response);
+
+    if (!response.headers.get("content-type")?.toLowerCase().includes("application/pdf")) {
+      throw new Error("API ไม่ได้ส่งไฟล์ PDF กลับมา");
+    }
+
+    return response.blob();
+  },
+
+  /** ยกเลิก Job ที่อยู่ในสถานะ queued / processing */
+  cancelExport(exportJobId: number, payload: InspectionSummaryExportAction) {
+    return exportRequest<InspectionSummaryExportResponse>(
+      `${EXPORTS_PATH}/${exportJobId}/cancel`,
+      "PATCH",
+      payload,
+    );
+  },
+
+  /** สั่งสร้างใหม่จาก Job ที่ failed / expired */
+  retryExport(exportJobId: number, payload: InspectionSummaryExportAction) {
+    return exportRequest<InspectionSummaryExportResponse>(
+      `${EXPORTS_PATH}/${exportJobId}/retry`,
+      "POST",
+      payload,
+    );
+  },
+
+  /** ลบประวัติ Job แบบ soft delete (HTTP 204) */
+  deleteExport(exportJobId: number, payload: InspectionSummaryExportAction) {
+    return exportRequest<void>(`${EXPORTS_PATH}/${exportJobId}/delete`, "PATCH", payload);
   },
 };
