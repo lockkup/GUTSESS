@@ -1666,6 +1666,9 @@ class CheckpointAssignmentService:
                 SiteLocation.radius_meter.label("radius_meter"),
                 SiteLocation.grace_meter.label("grace_meter"),
                 SiteLocation.location_detail.label("location_detail"),
+                SiteLocation.supervisor.label("supervisor"),
+                SiteLocation.telephone.label("telephone"),
+                SiteLocation.liability_amount.label("liability_amount"),
             )
             .select_from(SiteLocation)
             .where(
@@ -1792,6 +1795,9 @@ class CheckpointAssignmentService:
             radius_meter=radius_meter,
             grace_meter=grace_meter,
             location_detail=location_detail,
+            supervisor=str(row["supervisor"] or "").strip() or None,
+            telephone=str(row["telephone"] or "").strip() or None,
+            liability_amount=str(row["liability_amount"] or "").strip() or None,
         )
 
     @staticmethod

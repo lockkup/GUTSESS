@@ -19,8 +19,15 @@ export type CheckpointMapLocation = {
   radiusMeter?: number | string | null;
   graceMeter?: number | string | null;
 
-  /** หมายเหตุ / รายละเอียดเพิ่มเติมจาก site_location.location_detail */
+  /** หมายเหตุ / รายละเอียดเพิ่มเติมเดิม (คงไว้เพื่อความเข้ากันได้) */
   locationDetail?: string | null;
+
+  /** ข้อมูลหน่วยงานเพิ่มเติมจาก site_location */
+  supervisor?: string | null;
+  telephone?: string | null;
+  liabilityAmount?: string | null;
+  /** รองรับชื่อฟิลด์ที่ส่งจาก API โดยตรง */
+  liability_amount?: string | null;
 
   /** รหัสจริงของหน่วยงานและเส้นทางที่เลือก รับมาพร้อมข้อมูลพิกัด */
   updateContext?: CheckpointMapUpdateContext | null;
@@ -198,7 +205,9 @@ export default function CheckpointMapModal({
   const totalRadiusMeter = radiusMeter + graceMeter;
   const hasValidCoordinate = lat !== null && lng !== null;
   const unitName = location ? `${location.contractCode}-${location.locationName}` : "-";
-  const locationDetail = location?.locationDetail?.trim() || "-";
+  const supervisor = location?.supervisor?.trim() || "-";
+  const telephone = location?.telephone?.trim() || "-";
+  const liabilityAmount = location?.liabilityAmount?.trim() || location?.liability_amount?.trim() || "-";
 
   const context = location?.updateContext ?? null;
   const contextKey = JSON.stringify([
@@ -380,8 +389,19 @@ export default function CheckpointMapModal({
                 {totalRadiusMeter > 0 ? `${totalRadiusMeter} เมตร` : "-"}
               </p>
               <p className={styles.infoText}>
-                <span className={styles.infoLabel}>หมายเหตุ:</span>{" "}
-                {locationDetail}
+                <span className={styles.infoLabel}>หมายเหตุ:</span>
+              </p>
+              <p className={styles.infoText}>
+                <span className={styles.infoLabel}>ผู้ควบคุม:</span>{" "}
+                {supervisor}
+              </p>
+              <p className={styles.infoText}>
+                <span className={styles.infoLabel}>เบอร์โทร:</span>{" "}
+                {telephone}
+              </p>
+              <p className={styles.infoText}>
+                <span className={styles.infoLabel}>วงเงินรับผิดชอบ:</span>{" "}
+                {liabilityAmount}
               </p>
             </>
           ) : (

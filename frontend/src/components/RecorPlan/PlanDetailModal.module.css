@@ -413,3 +413,33 @@
 }
 .appearanceIssueInput:focus-visible { outline: 2px solid #00557e; outline-offset: 2px; }
 .appearanceIssueInput:disabled { opacity: .6; cursor: not-allowed; }
+
+/* ช่องข้อตกลงพิเศษ: สูงเท่าช่องการแต่งกาย (70px) */
+.textarea.specialAgreementInput,
+.noteDialog .noteTextarea.specialAgreementInput,
+.compactDialog .textarea.specialAgreementInput {
+  box-sizing: border-box;
+  height: 70px;
+  min-height: 70px;
+  max-height: 70px;
+  resize: none;
+  overflow-y: auto;
+}
+
+/* ฟอร์มกำลังพล: คำนำหน้าและชื่อ-นามสกุลอยู่ในแถวเดียวกัน */
+.employeeNameRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: start;
+}
+.employeeNameField {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.employeeNameField .input {
+  box-sizing: border-box;
+  min-width: 0;
+}

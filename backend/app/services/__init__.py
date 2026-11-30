@@ -14,6 +14,7 @@ from .face_profile import FaceProfileService
 from .face_profile_change import FaceProfileChangeService
 from .guards import GuardsService
 from .image_storage import ImageStorageError, ImageStorageService
+from .inspection_summary import InspectionSummaryService
 from .name_prefixs import NamePrefixService
 from .patrol_area import PatrolAreaService
 from .patrol_report_service import get_patrol_report_rows
@@ -68,6 +69,7 @@ __all__ = [
     "GuardsService",
     "ImageStorageError",
     "ImageStorageService",
+    "InspectionSummaryService",
     "NamePrefixService",
     "PatrolAreaService",
     "get_patrol_report_rows",

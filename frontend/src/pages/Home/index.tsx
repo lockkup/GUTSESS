@@ -7,6 +7,7 @@ import {
   faUsers,
   faClipboardList,
   faFileLines,
+  faChartColumn,
   faRoute,
   faEllipsis,
   faRightFromBracket,
@@ -50,6 +51,7 @@ type Props = {
   onGoOrganizationInfo: () => void;
   onGoCheckpoint: () => void;
   onGoPatrolReport: () => void;
+  onGoInspectionQualityStats?: () => void;
   onGoLeaveShifts: () => void;
   onGoFaceProfiles: () => void;
   onGoOther?: () => void;
@@ -111,6 +113,7 @@ export default function Home({
   onGoOrganizationInfo,
   onGoCheckpoint,
   onGoPatrolReport,
+  onGoInspectionQualityStats,
   onGoLeaveShifts,
   onGoFaceProfiles,
   onGoOther,
@@ -286,6 +289,30 @@ export default function Home({
                 </div>
 
                 <div className={styles.text}>รายงานสายตรวจ</div>
+              </div>
+            </button>
+
+            {/* 4) ใบแสดงสถิติการตรวจจุดและควบคุมคุณภาพ (MO-AO-F008) */}
+            <button
+              type="button"
+              className={styles.menuBtn}
+              onClick={onGoInspectionQualityStats}
+              disabled={!onGoInspectionQualityStats}
+            >
+              <div className={styles.menuBox}>
+                <div className={styles.iconWrap} aria-hidden="true">
+                  <FontAwesomeIcon className={styles.fa} icon={faChartColumn} />
+                </div>
+
+                <div className={styles.text}>
+                  <span className={styles.menuMainLine}>
+                    ใบแสดงสถิติการตรวจจุด
+                  </span>
+                  <span className={styles.menuSubLine}>
+                    และควบคุมคุณภาพ{" "}
+                    <span className={styles.reportCode}>(MO-AO-F008)</span>
+                  </span>
+                </div>
               </div>
             </button>
 

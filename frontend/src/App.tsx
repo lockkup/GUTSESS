@@ -9,6 +9,7 @@ import LocationSelect, {
   type AttendanceLocationSelection,
 } from "./pages/Attendance/LocationSelect";
 import PatrolReportPage from "./pages/Attendance/PatrolReport";
+import InspectionSummary from "./pages/Attendance/InspectionSummary";
 import FaceVerify from "./pages/Attendance/FaceVerify";
 import AttendanceFaceVerify from "./pages/Attendance/CheckInOut/AttendanceFaceVerify";
 import WorkRecordReport from "./pages/Attendance/WorkRecordReport";
@@ -54,6 +55,7 @@ type Route =
   | "recorPlan"
   | "checkInOut"
   | "patrolReport"
+  | "inspectionSummary"
   | "patrolAreaInfo"
   | "faceVerify"
   | "attendanceFaceVerify"
@@ -180,6 +182,7 @@ const RESTORABLE_ROUTES: Route[] = [
   "locationSelect",
   "checkInOut",
   "patrolReport",
+  "inspectionSummary",
   "patrolAreaInfo",
   "shifts",
   "faceProfiles",
@@ -2632,10 +2635,12 @@ export default function App() {
           }}
           onGoOrganizationInfo={goPatrolAreaInfo}
           onGoPatrolReport={goPatrolReport}
+          onGoInspectionQualityStats={() => push("inspectionSummary")}
           onGoLeaveShifts={goShifts}
           onGoFaceProfiles={goFaceProfiles}
         />
       )}
+      {route === "inspectionSummary" && <InspectionSummary onBack={back} />}
       {route === "locationSelect" && (
         <LocationSelect
           empCode={empCode}

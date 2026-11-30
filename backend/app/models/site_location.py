@@ -76,6 +76,24 @@ class SiteLocation(Base):
         nullable=True,
     )
 
+    # ผู้ควบคุม
+    supervisor: Mapped[str | None] = mapped_column(
+        String(200),
+        nullable=True,
+    )
+
+    # เบอร์โทรศัพท์
+    telephone: Mapped[str | None] = mapped_column(
+        String(30),
+        nullable=True,
+    )
+
+    # วงเงินรับผิดชอบ (เก็บเป็นข้อความเพื่อแสดงผลเท่านั้น)
+    liability_amount: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

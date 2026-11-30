@@ -918,6 +918,9 @@ type CheckpointMapUpdateResponse = CheckpointMapScopeResponse & {
   radius_meter: number | null;
   grace_meter: number | null;
   location_detail?: string | null;
+  supervisor?: string | null;
+  telephone?: string | null;
+  liability_amount?: string | null;
 };
 
 function toMapScopeId(value: unknown): number | null {
@@ -1765,6 +1768,9 @@ export default function Checkpoint({
 
       const mapData = data as typeof data & CheckpointMapScopeResponse & {
         location_detail?: string | null;
+        supervisor?: string | null;
+        telephone?: string | null;
+        liability_amount?: string | null;
       };
       const updateContext = getMapUpdateContext(mapData, row.assignmentId);
 
@@ -1776,6 +1782,9 @@ export default function Checkpoint({
         radiusMeter: mapData.radius_meter,
         graceMeter: mapData.grace_meter,
         locationDetail: mapData.location_detail ?? null,
+        supervisor: mapData.supervisor ?? null,
+        telephone: mapData.telephone ?? null,
+        liabilityAmount: mapData.liability_amount ?? null,
         updateContext,
       });
       setMapLoading(false);
@@ -1933,6 +1942,9 @@ export default function Checkpoint({
         radiusMeter: data.radius_meter,
         graceMeter: data.grace_meter,
         locationDetail: data.location_detail ?? null,
+        supervisor: data.supervisor ?? null,
+        telephone: data.telephone ?? null,
+        liabilityAmount: data.liability_amount ?? null,
         updateContext: updatedContext,
       });
 

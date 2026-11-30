@@ -223,7 +223,8 @@
 .menuMainLine {
   display: block;
   max-width: 100%;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
   font-size: var(--home-menu-main-font-size);
   line-height: var(--home-menu-main-line-height);
   font-weight: var(--home-menu-main-font-weight);
@@ -234,11 +235,19 @@
   display: block;
   max-width: 100%;
   margin-top: 2px;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
   font-size: var(--home-menu-sub-font-size);
   line-height: var(--home-menu-sub-line-height);
   font-weight: var(--home-menu-sub-font-weight);
   color: rgba(27, 43, 74, 0.92);
+}
+
+/* เฉพาะรหัสเอกสาร MO-AO-F008: ลดขนาดและน้ำหนักตัวอักษรอังกฤษ */
+.reportCode {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 /* actions */
@@ -315,7 +324,6 @@
 /* กันจอเล็กมาก */
 @media (max-width: 360px) {
   :root {
-    /* จอเล็กมาก: ปรับฟอนต์รวมจากที่เดียว */
     --home-org-font-size: 13px;
     --home-menu-text-font-size: 17px;
     --home-menu-main-font-size: 17px;

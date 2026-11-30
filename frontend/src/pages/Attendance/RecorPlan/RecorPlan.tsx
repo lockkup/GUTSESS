@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import Header from "@/layout/Header";
+import LoadingModal from "@/components/LoadingModal";
 import WorkReportSuccessModal from "@/components/RecordReport/WorkReportSuccessModal";
 import PlanSiteModal from "@/components/RecorPlan/PlanSiteModal";
 import type { PlanSiteModalValue } from "@/components/RecorPlan/PlanSiteModal";
@@ -1092,6 +1093,7 @@ export default function WorkRecordReportPlan({
         }
         setPersistedGuardDutyShift(shift);
         if (shift) {
+          setLoadingPrevious(true);
           setDraft((current) => current.guardDutyShift
             ? current : createEmptyDraft(shift));
         }
@@ -1259,6 +1261,7 @@ export default function WorkRecordReportPlan({
     Boolean(savedShiftError) || loadingPrevious || Boolean(previousLoadError);
   const formLocked = addRowLocked || !draft.guardDutyShift;
   const radioGuardShift = draft.guardDutyShift;
+  const isShiftLoading = checkingSavedShift || loadingPrevious || shiftChangeBusy;
 
   function validateRequiredGuardPhotos(source: OnPlanReportDraft, siteId?: string): boolean {
     const issues = findMissingGuardPhotos(source, siteId);
@@ -1641,7 +1644,7 @@ export default function WorkRecordReportPlan({
     setShiftChangeError("");
   }
 
-  /** No unsaved edits: load the selected shift immediately without a modal. */
+  /** No unsaved edits: load the selected shift without a confirmation modal. */
   async function switchGuardShiftWithoutSaving(toShift: GuardDutyShift): Promise<void> {
     if (shiftChangeBusy || loadingPrevious) return;
     setShiftChangeBusy(true);
@@ -2517,29 +2520,26 @@ export default function WorkRecordReportPlan({
             </div>
           </fieldset>
 
-          {checkingSavedShift && (
-            <div className={styles.status} role="status">กำลังตรวจผลัด รปภ. ที่บันทึกไว้...</div>
-          )}
           {savedShiftError && (
             <div className={styles.status} role="alert">
               {savedShiftError}{" "}
               <button
                 type="button"
-                onClick={() => setSavedShiftRetry((count) => count + 1)}
+                onClick={() => {
+                  setCheckingSavedShift(true);
+                  setSavedShiftRetry((count) => count + 1);
+                }}
               >
                 ลองโหลดอีกครั้ง
               </button>
             </div>
           )}
 
-          {/* A direct shift switch has no modal, so errors must remain visible here. */}
+          {/* A direct shift switch has no confirmation modal; keep errors visible here. */}
           {shiftChangeError && pendingShift === null && (
             <div className={styles.status} role="alert">{shiftChangeError}</div>
           )}
 
-          {loadingPrevious && (
-            <div className={styles.status} role="status">กำลังโหลดข้อมูลรายงานที่เคยบันทึก...</div>
-          )}
           {previousLoadError && (
             <div className={styles.status} role="alert">
               {previousLoadError}{" "}
@@ -3050,6 +3050,10 @@ export default function WorkRecordReportPlan({
         );
       })()}
 
+      <LoadingModal
+        isOpen={isShiftLoading}
+        message="กำลังโหลดข้อมูล..."
+      />
     </main>
   );
 }

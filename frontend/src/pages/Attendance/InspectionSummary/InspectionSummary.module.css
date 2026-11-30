@@ -1,0 +1,623 @@
+/* src/pages/Attendance/InspectionSummary/InspectionSummary.module.css */
+/* MO-AO-F008 — Desktop-first, ตารางตีช่องตามแบบฟอร์มต้นฉบับ */
+
+.page {
+  --line: #c1ccd8;
+  --line-strong: #9cabbd;
+  --table-head: #f2f2f2;
+  --text: #152c4e;
+  --muted: #637893;
+  --order-width: 44px;
+  --code-width: 65px;
+  --site-width: 230px;
+  --first-header-height: 45px;
+
+  /* ============================================================
+     ขนาดหน้ารายงาน Desktop (1366x768 / 1440x900 / 1920x1080)
+     ปรับ 3 ค่านี้ได้จากด้านบน โดยไม่กำหนดความละเอียดจอแบบตายตัว
+     ============================================================ */
+  --inspection-desktop-max-width: 1920px;
+  --inspection-desktop-page-padding: 24px;
+  --inspection-desktop-table-max-height: clamp(420px, calc(100dvh - 330px), 720px);
+
+  /* ============================================================
+     ปรับขนาด FONT จากจุดเดียว (Desktop / Tablet)
+     รูปแบบเดิมทุกส่วนยังคงขนาดปัจจุบัน
+     ============================================================ */
+
+  /* หัวหน้ารายงาน */
+  --inspection-title-font-size: 24px;
+  --inspection-subtitle-font-size: 13px;
+
+  /* ตัวกรองและปุ่ม */
+  --inspection-card-title-font-size: 15px;
+  --inspection-filter-label-font-size: 13px;
+  --inspection-filter-input-font-size: 13px;
+  --inspection-button-font-size: 13px;
+  --inspection-pdf-button-font-size: var(--inspection-button-font-size);
+  --inspection-table-description-font-size: 12px;
+
+  /* ฟอนต์ตาราง: แยกหัวตาราง / เนื้อหา / วันที่ 1–31 */
+  --inspection-table-head-font-size: 11px;
+  /* หัวตารางเฉพาะคอลัมน์: ปรับสองค่านี้แยกจากหัวตารางอื่นได้ */
+  --inspection-header-site-font-size: 20px;
+  --inspection-header-frequency-font-size: 18px;
+  --inspection-table-body-font-size: 11px;
+  --inspection-table-month-font-size: 20px;
+  --inspection-table-code-sub-font-size: 10px;
+  --inspection-table-weekday-font-size: 9px;
+
+  /* รายละเอียดของแต่ละจุดรักษาการณ์ */
+  --inspection-table-code-font-size: 11px;
+  --inspection-table-category-font-size: 10px;
+  --inspection-site-name-font-size: 11px;
+  --inspection-site-detail-font-size: 10px;
+  --inspection-note-font-size: 10px;
+
+  /* ข้อความในช่องสถานะ D/N และส่วนท้ายรายงาน */
+  --inspection-shift-font-size: 11px;
+  --inspection-footer-font-size: 12px;
+  --inspection-preview-font-size: 11px;
+  /* หน้ารายงานว่าง: เลือกภาค/เขตก่อนค้นหา */
+  --inspection-empty-title-font-size: 19px;
+  --inspection-empty-hint-font-size: 13px;
+
+  min-height: 100dvh;
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--inspection-desktop-page-padding);
+  background: #f3f6fb;
+  color: var(--text);
+  font-family: "Sarabun", "Noto Sans Thai", Tahoma, sans-serif;
+}
+
+.page *,
+.page *::before,
+.page *::after {
+  box-sizing: border-box;
+}
+
+.container {
+  width: 100%;
+  max-width: var(--inspection-desktop-max-width);
+  margin: 0 auto;
+}
+
+.pageHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.headingContent { min-width: 0; }
+
+.pageTitle {
+  margin: 0;
+  font-size: var(--inspection-title-font-size);
+  line-height: 1.35;
+  font-weight: 800;
+  color: #0d2344;
+}
+
+.subtitle {
+  margin: 4px 0 0;
+  font-size: var(--inspection-subtitle-font-size);
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.backButton,
+.searchButton,
+.resetButton,
+.pdfButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 9px;
+  padding: 9px 16px;
+  min-height: 38px;
+  font: inherit;
+  font-size: var(--inspection-button-font-size);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.backButton {
+  flex-shrink: 0;
+  border: 1px solid #cdd8e7;
+  background: #fff;
+  color: #18385d;
+}
+
+.backButton:not(:disabled):hover,
+.resetButton:hover { background: #e9f0f8; }
+.backButton:disabled { cursor: not-allowed; opacity: 0.55; }
+
+.card {
+  padding: 16px;
+  margin-bottom: 14px;
+  background: #fff;
+  border: 1px solid #e0e7f0;
+  border-radius: 16px;
+  box-shadow: 0 6px 16px rgba(22, 51, 92, 0.045);
+}
+
+.cardTitle {
+  margin: 0 0 14px;
+  color: #152c49;
+  font-size: var(--inspection-card-title-font-size);
+  font-weight: 800;
+}
+
+.filterGrid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.filterField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: #203b60;
+  font-weight: 700;
+  font-size: var(--inspection-filter-label-font-size);
+}
+
+.filterField select,
+.filterField input {
+  appearance: auto;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid #cdd8e7;
+  border-radius: 8px;
+  color: #183759;
+  background: #fff;
+  font: inherit;
+  font-size: var(--inspection-filter-input-font-size);
+  font-weight: 400;
+}
+
+/* ตัวกรองแบบลำดับขั้น: ก่อนเลือกช่องก่อนหน้า ช่องถัดไปต้องปิดและเป็นสีเทา */
+.filterField select:disabled {
+  color: #8b9bb0;
+  background-color: #f2f5f9;
+  border-color: #d6e0eb;
+  opacity: 1;
+  cursor: not-allowed;
+  -webkit-text-fill-color: #8b9bb0;
+}
+
+.filterField select:focus-visible,
+.filterField input:focus-visible,
+.backButton:focus-visible,
+.searchButton:focus-visible,
+.resetButton:focus-visible,
+.tableScroll:focus-visible {
+  outline: 3px solid rgba(28, 89, 153, 0.23);
+  outline-offset: 2px;
+}
+
+.filterActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.searchButton {
+  min-width: 160px;
+  border: 1px solid #1b578f;
+  background: #1b578f;
+  color: #fff;
+}
+.searchButton:hover { background: #144675; }
+
+.resetButton {
+  min-width: 130px;
+  border: 1px solid #d6e0eb;
+  background: #edf2f8;
+  color: #2b4869;
+}
+
+.tableToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.tableToolbar .cardTitle { margin-bottom: 2px; }
+
+.tableDescription {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--inspection-table-description-font-size);
+}
+
+.pdfButton {
+  font-size: var(--inspection-pdf-button-font-size);
+  flex-shrink: 0;
+  background: #ce6e70;
+  border: 1px solid #ce6e70;
+  color: #fff;
+}
+.pdfButton:disabled { opacity: 0.65; cursor: not-allowed; }
+
+/* ตาราง: ทั้งแนวตั้งและแนวนอนตีเส้นครบทุกช่อง; เลื่อนได้ภายใน Card */
+.tableScroll {
+  width: 100%;
+  max-height: var(--inspection-desktop-table-max-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  scrollbar-gutter: stable;
+}
+
+.inspectionTable {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: var(--inspection-table-body-font-size);
+  line-height: 1.45;
+  background: #fff;
+  color: #111111;
+}
+
+.inspectionTable col.colOrder { width: var(--order-width); }
+.inspectionTable col.colCode { width: var(--code-width); }
+.inspectionTable col.colSite { width: var(--site-width); }
+.inspectionTable col.colFrequency { width: 150px; }
+.inspectionTable col.colRequired { width: 50px; }
+.inspectionTable col.colDay { width: 31px; }
+.inspectionTable col.colTotal { width: 50px; }
+
+.inspectionTable th,
+.inspectionTable td {
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 4px 5px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.inspectionTable tr > :last-child { border-right: 0; }
+.inspectionTable tbody tr:last-child td { border-bottom: 0; }
+
+.inspectionTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--table-head);
+  color: #111111;
+  text-align: center;
+  font-size: var(--inspection-table-head-font-size);
+  font-weight: 800;
+}
+
+/* หัวตารางแถวแรก: คอลัมน์ที่ 3 = จุดรักษาการณ์, 4 = ความถี่การตรวจ */
+.inspectionTable thead .headerFirstRow th:nth-child(3) {
+  font-size: var(--inspection-header-site-font-size);
+}
+.inspectionTable thead .headerFirstRow th:nth-child(4) {
+  font-size: var(--inspection-header-frequency-font-size);
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.headerFirstRow th { height: var(--first-header-height); }
+.headerSecondRow th { height: 43px; top: var(--first-header-height) !important; }
+
+.codeHeaderSub {
+  display: block;
+  padding-top: 3px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line-strong);
+  font-size: var(--inspection-table-code-sub-font-size);
+  font-weight: 600;
+  color: #111111;
+}
+
+.dateHeading { padding: 2px 0 !important; min-width: 31px; }
+.dateHeading span { display: block; }
+.dateHeading small {
+  display: block;
+  margin-top: 3px;
+  color: #111111;
+  font-weight: 500;
+  font-size: var(--inspection-table-weekday-font-size);
+}
+.dateHeading.sunday,
+.dateHeading.sunday small { color: #c45562; }
+.dateHeading.invalidDay { background: #eef0f3; color: #111111; }
+.monthHeader { font-size: var(--inspection-table-month-font-size) !important; color: #111111 !important; }
+
+/* ตรึง 3 คอลัมน์แรก เมื่อเลื่อนไปดูวันที่ท้ายเดือน */
+.inspectionTable .stickyOrder {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: #fff;
+}
+.inspectionTable .stickyCode {
+  position: sticky;
+  left: var(--order-width);
+  z-index: 3;
+  background: #fff;
+}
+.inspectionTable .stickySite {
+  position: sticky;
+  left: calc(var(--order-width) + var(--code-width));
+  z-index: 3;
+  background: #fff;
+  box-shadow: 2px 0 3px rgba(26, 55, 88, 0.07);
+}
+.inspectionTable thead .stickyHead {
+  z-index: 8;
+  background: var(--table-head);
+}
+
+.numberCell,
+.centerCell { text-align: center; }
+
+/* ข้อมูลในคอลัมน์ความถี่การตรวจ: ชิดซ้ายทุกบรรทัด โดยไม่กระทบยอดวัน/คืน */
+.inspectionTable .mainRow > td:nth-child(4) { text-align: left; }
+
+.code {
+  display: block;
+  font-size: var(--inspection-table-code-font-size);
+  font-weight: 700;
+  color: #111111;
+}
+.category {
+  display: block;
+  margin-top: 5px;
+  font-size: var(--inspection-table-category-font-size);
+  color: #111111;
+}
+.siteName { margin-bottom: 6px; font-size: var(--inspection-site-name-font-size); font-weight: 700; }
+.siteDetail { margin-top: 2px; color: #111111; font-size: var(--inspection-site-detail-font-size); }
+
+.mainRow td { height: 29px; }
+.dayCell { padding: 0 !important; min-width: 31px; background: #fff; }
+.disabledDayCell {
+  background: repeating-linear-gradient(135deg, #f7f8fa 0, #f7f8fa 5px, #e9edf2 6px) !important;
+}
+
+.totalCell {
+  padding: 0 !important;
+  background: #fafbfd;
+  text-align: center;
+  vertical-align: middle;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+
+.noteRow td {
+  height: 25px;
+  padding: 3px 9px;
+  font-size: var(--inspection-note-font-size);
+  white-space: nowrap;
+}
+.agreementCell { color: #c25a68; }
+.agreementCell span { font-weight: 700; }
+.liabilityCell { color: #111111; }
+.emptyCell { padding: 35px 12px !important; text-align: center; color: #111111; }
+
+.tableFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 11px;
+  gap: 10px;
+  color: var(--muted);
+  font-size: var(--inspection-footer-font-size);
+}
+.pageIndicator {
+  padding: 5px 10px;
+  border-radius: 5px;
+  background: #1b578f;
+  color: #fff;
+  font-weight: 700;
+}
+.previewNotice {
+  margin: 10px 0 0;
+  color: #647a96;
+  font-size: var(--inspection-preview-font-size);
+  line-height: 1.5;
+}
+
+/* หน้ารายงานว่างก่อนเลือกภาคและเขต (ตามตัวอย่างรายงาน) */
+.emptyPromptCell {
+  padding: 8px 0 0 !important;
+  border-right: 0 !important;
+  background: #fff;
+}
+
+.emptyState {
+  width: 100%;
+  min-height: clamp(238px, 33dvh, 360px);
+  padding: 16px;
+  border: 1px solid #d4e5f9;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbfdff 0%, #f7fbff 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.emptyIconWrap {
+  position: relative;
+  width: 96px;
+  height: 106px;
+  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.emptyIconWrap::before {
+  content: "";
+  position: absolute;
+  width: 76px;
+  height: 76px;
+  top: 0;
+  left: 10px;
+  border-radius: 50%;
+  background: #deedff;
+}
+
+.emptyIconWrap::after {
+  content: "";
+  position: absolute;
+  width: 84px;
+  height: 30px;
+  left: 6px;
+  bottom: 4px;
+  border-radius: 50px;
+  background: #deedff;
+}
+
+.emptyIconCircle {
+  position: relative;
+  z-index: 1;
+  width: 65px;
+  height: 65px;
+  margin-top: 22px;
+  border-radius: 50%;
+  background: #e9f3ff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.emptyDocumentIcon {
+  width: 45px;
+  height: 45px;
+  color: #205698;
+}
+
+.emptyTitle {
+  margin: 0;
+  color: #173f7a;
+  font-size: var(--inspection-empty-title-font-size);
+  font-weight: 900;
+  line-height: 1.3;
+}
+
+.emptyDivider {
+  width: 190px;
+  max-width: 80%;
+  margin: 13px 0 10px;
+  border-top: 1px dashed #d4e3f5;
+}
+
+.emptyHint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  color: #5486c8;
+  font-size: var(--inspection-empty-hint-font-size);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.emptyHintIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  font-family: Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+
+/* Responsive: คงโครงสร้างตารางเดิมและเลื่อนแนวนอน */
+@media (max-width: 1100px) {
+  .filterGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tableScroll { max-height: 65dvh; }
+}
+
+@media (max-width: 700px) {
+  /* ปรับ FONT มือถือจากจุดเดียว โดยไม่กระทบ Desktop */
+  .page {
+    padding: 12px;
+    --site-width: 240px;
+    --inspection-title-font-size: 19px;
+    --inspection-subtitle-font-size: 11px;
+    --inspection-pdf-button-font-size: 11px;
+  }
+  .card { padding: 12px; border-radius: 12px; }
+  .filterGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .filterActions { justify-content: stretch; }
+  .searchButton, .resetButton { flex: 1; min-width: 0; }
+  .tableScroll { max-height: 65vh; }
+  .tableToolbar { align-items: flex-start; }
+  .pdfButton { padding: 8px; }
+  .backButton { padding: 8px 10px; }
+}
+/* ============================================================
+   MO-AO-F008 — สถานะตรวจรายวัน แยกกลางวัน D / กลางคืน N
+   เพิ่มเฉพาะสีของช่องวันที่ ไม่แก้ขนาดหรือโครงตาราง
+   ============================================================ */
+.shiftMarks {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 28px;
+}
+
+.shiftMark {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 0;
+  font-size: var(--inspection-shift-font-size);
+  line-height: 1;
+  font-weight: 800;
+  text-align: center;
+  /* สถานะ scheduled: มีแผนตรวจ แต่ยังไม่ถึงกำหนด */
+  background-color: #E5E7EB;
+  color: #111827;
+}
+
+.shiftMark + .shiftMark {
+  border-left: 1px solid rgba(255, 255, 255, 0.55);
+}
+
+/* ตรวจครบ Check-in + Check-out */
+.shiftCompleted { background-color: #116839; color: #ffffff; }
+
+/* Check-in แล้ว ยังไม่ครบ Check-out */
+.shiftCheckin { background-color: #a7e6bd; color: #124e2e; }
+
+/* มีแผนตรวจแต่ยังไม่ได้ Check-in: รองรับ class จาก index.tsx */
+/* รอบตรวจปัจจุบันที่ยังไม่เข้าตรวจ */
+.shiftMissed { background-color: #f5bec4; color: #92292f; }
+
+/* ครบกรอบ 7 วันแล้ว แต่ไม่มีการเข้าตรวจเลย */
+.shiftOverdue { background-color: #de3d42; color: #ffffff; }

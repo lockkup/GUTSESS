@@ -1,3 +1,4 @@
+
 export type SiteLocation = {
   location_id?: number;
   site_location_id?: number;
@@ -10,6 +11,12 @@ export type SiteLocation = {
   grace_meter: number;
 
   location_detail?: string | null;
+
+  // ข้อมูลหน่วยงานเพิ่มเติม (เก็บเป็นข้อความ)
+  supervisor?: string | null;
+  telephone?: string | null;
+  liability_amount?: string | null;
+
   is_active: boolean;
   mark_flag: boolean | number;
 
@@ -33,7 +40,14 @@ export type SiteLocationFormValues = {
   longitude: number;
   radius_meter: number;
   grace_meter: number;
+
   location_detail?: string | null;
+
+  // ข้อมูลหน่วยงานเพิ่มเติม (เก็บเป็นข้อความ)
+  supervisor?: string | null;
+  telephone?: string | null;
+  liability_amount?: string | null;
+
   is_active: boolean;
   created_by?: string;
   updated_by?: string;

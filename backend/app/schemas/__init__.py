@@ -94,6 +94,15 @@ from app.schemas.patrol_report import (
     PatrolReportResponse,
     PatrolStatus,
 )
+from app.schemas.inspection_summary import (
+    InspectionSummaryDay,
+    InspectionSummaryEvent,
+    InspectionSummaryFilterOption,
+    InspectionSummaryFilterOptionsResponse,
+    InspectionSummaryResponse,
+    InspectionSummaryRow,
+)
+
 from app.schemas.patrol_report_export import (
     PatrolReportExportAction,
     PatrolReportExportCreate,
@@ -332,6 +341,12 @@ __all__ = [
     "NamePrefixUpdate",
     "NamePrefixResponse",
     "PatrolAreaSearchResponse",
+    "InspectionSummaryDay",
+    "InspectionSummaryEvent",
+    "InspectionSummaryFilterOption",
+    "InspectionSummaryFilterOptionsResponse",
+    "InspectionSummaryResponse",
+    "InspectionSummaryRow",
     "PatrolReportResponse",
     "PatrolStatus",
     "PatrolReportExportAction",

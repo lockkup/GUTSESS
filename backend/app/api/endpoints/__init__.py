@@ -58,6 +58,12 @@ from .work_report_planned_lookup import (
     router as work_report_planned_lookup_router,
 )
 
+# ============================================================
+# Inspection Summary (MO-AO-F008)
+# ============================================================
+
+from .inspection_summary import router as inspection_summary_router
+
 
 api_router = APIRouter()
 
@@ -284,4 +290,14 @@ api_router.include_router(
     work_report_planned_lookup_router,
     prefix="/work-reports",
     tags=["planned_work_report_lookup"],
+)
+
+# ============================================================
+# Inspection Summary (MO-AO-F008)
+# ============================================================
+
+api_router.include_router(
+    inspection_summary_router,
+    prefix="/inspection-summary",
+    tags=["inspection_summary"],
 )

@@ -25,6 +25,12 @@ class DBConstants:
     CONTRACT_CODE_LENGTH: Final[int] = 15
     LOCATION_NAME_LENGTH: Final[int] = 150
     LOCATION_DETAIL_LENGTH: Final[int] = 255
+
+    # Site Location: ข้อมูลเพิ่มเติมของหน่วยงาน (เก็บเป็นข้อความ)
+    SITE_LOCATION_SUPERVISOR_LENGTH: Final[int] = 200
+    SITE_LOCATION_TELEPHONE_LENGTH: Final[int] = 30
+    SITE_LOCATION_LIABILITY_AMOUNT_LENGTH: Final[int] = 100
+
     SITE_LOCATION_CHANGE_ACTION_LENGTH: Final[int] = 50
 
     PATROL_AREA_SEARCH_KEYWORD_LENGTH: Final[int] = 255

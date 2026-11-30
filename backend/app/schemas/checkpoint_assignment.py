@@ -458,3 +458,19 @@ class CheckpointMapLocationResponse(BaseModel):
 
     # หมายเหตุ / รายละเอียดเพิ่มเติมจาก site_location.location_detail
     location_detail: str | None = None
+
+    # ข้อมูลหน่วยงานเพิ่มเติมสำหรับหน้าต่างพิกัด (ข้อความ)
+    supervisor: str | None = Field(
+        default=None,
+        max_length=DBConstants.SITE_LOCATION_SUPERVISOR_LENGTH,
+    )
+
+    telephone: str | None = Field(
+        default=None,
+        max_length=DBConstants.SITE_LOCATION_TELEPHONE_LENGTH,
+    )
+
+    liability_amount: str | None = Field(
+        default=None,
+        max_length=DBConstants.SITE_LOCATION_LIABILITY_AMOUNT_LENGTH,
+    )

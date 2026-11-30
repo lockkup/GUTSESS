@@ -53,6 +53,21 @@ class SiteLocationBase(BaseModel):
         max_length=DBConstants.LOCATION_DETAIL_LENGTH,
     )
 
+    supervisor: str | None = Field(
+        default=None,
+        max_length=200,
+    )
+
+    telephone: str | None = Field(
+        default=None,
+        max_length=30,
+    )
+
+    liability_amount: str | None = Field(
+        default=None,
+        max_length=100,
+    )
+
     effective_from: date
 
     effective_to: date | None = None
@@ -124,6 +139,21 @@ class SiteLocationUpdate(BaseModel):
     location_detail: str | None = Field(
         default=None,
         max_length=DBConstants.LOCATION_DETAIL_LENGTH,
+    )
+
+    supervisor: str | None = Field(
+        default=None,
+        max_length=200,
+    )
+
+    telephone: str | None = Field(
+        default=None,
+        max_length=30,
+    )
+
+    liability_amount: str | None = Field(
+        default=None,
+        max_length=100,
     )
 
     effective_from: date | None = None

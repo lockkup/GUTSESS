@@ -86,14 +86,12 @@ export default function PlanDetailModal({
   onClose,
   onSave,
 }: PlanDetailModalProps) {
-
   const initialDetail = initialValue?.detail ?? "";
   const initialStaffName = initialValue?.staffName ?? "";
   const initialNamePrefix = initialValue?.namePrefix ?? "";
   const initialPosition = initialValue?.position ?? "";
   const initialEmployeeCode = (initialValue?.employeeCode ?? "").replace(/[^0-9]/g, "").slice(0, 6);
   const initialAppearanceIssue = initialValue?.appearanceIssue ?? "";
-
   const [detail, setDetail] = useState(initialDetail);
   const [staffName, setStaffName] = useState(initialStaffName);
   const [namePrefix, setNamePrefix] = useState(initialNamePrefix);
@@ -112,12 +110,10 @@ export default function PlanDetailModal({
 
   // ป้องกันผลค้นหาเก่ากลับมาทับข้อมูลหลังผู้ใช้เปลี่ยนรหัสหรือปิดฟอร์ม
   const searchRequestIdRef = useRef(0);
-
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-
   const dialogRef = useRef<HTMLDivElement>(null);
   const employeeCodeInputRef = useRef<HTMLInputElement>(null);
   const detailInputRef = useRef<HTMLTextAreaElement>(null);
@@ -125,7 +121,6 @@ export default function PlanDetailModal({
   const titleId = useId();
   const descriptionId = useId();
   const errorId = useId();
-
   const busy = saving || disabled;
   const isStaffing = detailType === "staffing";
   const photographyProhibited = isStaffing && (
@@ -137,14 +132,11 @@ export default function PlanDetailModal({
   const headerStyle = headerColor ?? (isStaffing ? "blue" : "red");
 
   // รูปนี้มีไว้แสดงในหน้าแก้ไขเท่านั้น ไม่ถือเป็นรูปที่ถ่ายใหม่ในครั้งนี้
-
   const existingPhotoDataUrl = editing && isStaffing ? (initialValue?.imageDataUrl ?? null) : null;
   const displayedPhotoDataUrl = photographyProhibited ? null : (imageDataUrl ?? existingPhotoDataUrl);
-
   useEffect(() => {
     if (photographyProhibited && cameraOpen) setCameraOpen(false);
   }, [photographyProhibited, cameraOpen]);
-
   useEffect(() => {
     searchRequestIdRef.current += 1;
     if (!open) return;
@@ -166,7 +158,6 @@ export default function PlanDetailModal({
     setSaving(false);
     setCameraOpen(false);
   }, [open, detailType, editing, initialDetail, initialStaffName, initialNamePrefix, initialPosition, initialEmployeeCode, initialAppearanceIssue]);
-
   useEffect(() => {
     if (!open) return;
     previouslyFocusedRef.current =
@@ -180,13 +171,11 @@ export default function PlanDetailModal({
       previouslyFocusedRef.current?.focus();
     };
   }, [open]);
-
   useEffect(() => {
     if (open && !cameraOpen) {
       (isStaffing ? employeeCodeInputRef.current : detailInputRef.current)?.focus();
     }
   }, [open, cameraOpen, detailType]);
-
   useEffect(() => {
     if (!open || cameraOpen || busy) return;
     function handleEscape(event: globalThis.KeyboardEvent) {
@@ -200,7 +189,6 @@ export default function PlanDetailModal({
     return () => document.removeEventListener("keydown", handleEscape);
   }, [open, cameraOpen, busy, onClose, employeeAlert]);
   if (!open) return null;
-
   const title = sectionTitle?.trim() ||
     (isStaffing ? "กำลังพลประจำจุดรักษาการณ์" : isNote ? "รายละเอียดรายงาน" : "การแต่งกาย (ไม่ถูกระเบียบที่กำหนด)");
 
@@ -210,7 +198,6 @@ export default function PlanDetailModal({
     : undefined;
   const noteSectionTitle = isNote ? title.replace(/^[2-6]\s*\.\s*/, "") : "";
   const compactModal = isAppearance || isNote;
-
   async function handleEmployeeSearch() {
     const code = employeeCode.trim();
     // รหัส 1–5 หลัก: แจ้งเตือนด้วย Modal เดิม ไม่เรียก Backend
@@ -257,15 +244,12 @@ export default function PlanDetailModal({
       if (requestId === searchRequestIdRef.current) setSearchingEmployee(false);
     }
   }
-
   function handleClose() {
     if (!busy && !cameraOpen && !employeeAlert) onClose();
   }
-
   function closeEmployeeAlert() {
     setEmployeeAlert("");
   }
-
   function handleKeyboardTrap(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Tab") return;
     const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
@@ -282,7 +266,6 @@ export default function PlanDetailModal({
       first.focus();
     }
   }
-
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || cameraOpen || searchingEmployee || employeeAlert) return;
@@ -331,7 +314,6 @@ export default function PlanDetailModal({
       setSaving(false);
     }
   }
-
   return (
     <>
       {!cameraOpen && (
@@ -426,31 +408,37 @@ export default function PlanDetailModal({
                     </button>
                   </div>
                   {searchMessage && <p className={styles.employeeSearchMessage} role="status">{searchMessage}</p>}
-                  <label className={styles.label} htmlFor={`${titleId}-prefix`}>
-                    คำนำหน้า
-                  </label>
-                  <input
-                    id={`${titleId}-prefix`}
-                    className={styles.input}
-                    type="text"
-                    value={namePrefix}
-                    readOnly
-                    maxLength={20}
-                    placeholder="แสดงข้อมูลอัตโนมัติ"
-                  />
-                  <label className={styles.label} htmlFor={`${titleId}-name`}>
-                    ชื่อ-นามสกุล <span className={styles.required}>*</span>
-                  </label>
-                  <input
-                    id={`${titleId}-name`}
-                    className={styles.input}
-                    type="text"
-                    value={staffName}
-                    maxLength={200}
-                    autoComplete="off"
-                    readOnly
-                    placeholder="แสดงข้อมูลอัตโนมัติ"
-                  />
+                  <div className={styles.employeeNameRow}>
+                    <div className={styles.employeeNameField}>
+                      <label className={styles.label} htmlFor={`${titleId}-prefix`}>
+                        คำนำหน้า
+                      </label>
+                      <input
+                        id={`${titleId}-prefix`}
+                        className={styles.input}
+                        type="text"
+                        value={namePrefix}
+                        readOnly
+                        maxLength={20}
+                        placeholder="แสดงข้อมูลอัตโนมัติ"
+                      />
+                    </div>
+                    <div className={styles.employeeNameField}>
+                      <label className={styles.label} htmlFor={`${titleId}-name`}>
+                        ชื่อ-นามสกุล <span className={styles.required}>*</span>
+                      </label>
+                      <input
+                        id={`${titleId}-name`}
+                        className={styles.input}
+                        type="text"
+                        value={staffName}
+                        maxLength={200}
+                        autoComplete="off"
+                        readOnly
+                        placeholder="แสดงข้อมูลอัตโนมัติ"
+                      />
+                    </div>
+                  </div>
                   <label className={styles.label} htmlFor={`${titleId}-position`}>
                     ตำแหน่ง / หน้าที่
                   </label>
@@ -483,13 +471,13 @@ export default function PlanDetailModal({
                 </>
               )}
               <label className={styles.label} htmlFor={`${titleId}-detail`}>
-                {isStaffing ? "ข้อมูลย่อ / หมายเหตุ" : isNote ? "รายละเอียด" : "รายละเอียดสิ่งที่พบ"}
+                {isStaffing ? "ข้อมูลเพิ่มเติม" : isNote ? "รายละเอียด" : "รายละเอียดสิ่งที่พบ"}
                 {!isStaffing && <span className={styles.required}> *</span>}
               </label>
               <textarea
                 ref={detailInputRef}
                 id={`${titleId}-detail`}
-                className={`${styles.textarea} ${isNote ? styles.noteTextarea : ""}`}
+                className={`${styles.textarea} ${isNote ? styles.noteTextarea : ""} ${isStaffing ? styles.specialAgreementInput : ""}`}
                 value={detail}
                 rows={isAppearance || isNote ? 3 : 4}
                 maxLength={maxLength}
