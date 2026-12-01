@@ -43,8 +43,9 @@ class InspectionSummaryExportService:
     - cancel / retry / soft delete
     - ตรวจไฟล์และคืน FileResponse สำหรับ download
 
-    authenticated_employee_code ต้องมาจากการตรวจสอบตัวตนใน Router
-    ไม่ใช่ค่าที่ Frontend ส่งมาใน payload หรือ query string
+    ใช้รูปแบบ Legacy Export API ตาม PatrolReport
+    requested_by / updated_by เป็นข้อมูลผู้ทำรายการ ไม่ใช่หลักฐานยืนยันตัวตน
+    ต้องมีการควบคุมสิทธิ์ที่ชั้นภายนอกก่อนเปิดใช้งานจริง
 
     Service นี้ไม่สร้าง PDF เอง
     PDF Worker แยกต่างหากจะดึง Job ที่ job_status='queued'
@@ -84,15 +85,10 @@ class InspectionSummaryExportService:
         *,
         db: Session,
         payload: InspectionSummaryExportCreate,
-        authenticated_employee_code: str,
     ) -> InspectionSummaryExportResponse:
-        InspectionSummaryExportService._ensure_actor_matches(
-            authenticated_employee_code=authenticated_employee_code,
-            claimed_employee_code=payload.requested_by,
-        )
         InspectionSummaryExportService._ensure_employee_exists(
             db=db,
-            employee_code=authenticated_employee_code,
+            employee_code=payload.requested_by,
         )
 
         export_job = ReportExportJob(
@@ -105,7 +101,7 @@ class InspectionSummaryExportService:
             job_status=InspectionSummaryExportService.STATUS_QUEUED,
             progress_current=0,
             progress_total=0,
-            requested_by=authenticated_employee_code,
+            requested_by=payload.requested_by,
             mark_flag=False,
         )
 
@@ -126,22 +122,16 @@ class InspectionSummaryExportService:
     def get_inspection_summary_exports(
         *,
         db: Session,
-        authenticated_employee_code: str,
         skip: int,
         limit: int,
         requested_by: str | None,
         job_status: ReportExportJobStatus | None,
         include_deleted: bool,
     ) -> list[InspectionSummaryExportResponse]:
-        InspectionSummaryExportService._ensure_actor_matches(
-            authenticated_employee_code=authenticated_employee_code,
-            claimed_employee_code=authenticated_employee_code,
-        )
         statement = select(ReportExportJob).where(
             ReportExportJob.queue_key
             == InspectionSummaryExportService.get_report_export_queue_key(),
             ReportExportJob.report_type == InspectionSummaryExportService.REPORT_TYPE_INSPECTION_SUMMARY,
-            ReportExportJob.requested_by == authenticated_employee_code,
         )
 
         if not include_deleted:
@@ -150,9 +140,8 @@ class InspectionSummaryExportService:
             )
 
         if requested_by is not None:
-            InspectionSummaryExportService._ensure_actor_matches(
-                authenticated_employee_code=authenticated_employee_code,
-                claimed_employee_code=requested_by,
+            statement = statement.where(
+                ReportExportJob.requested_by == requested_by,
             )
 
         if job_status:
@@ -181,13 +170,11 @@ class InspectionSummaryExportService:
         *,
         db: Session,
         export_job_id: int,
-        authenticated_employee_code: str,
         include_deleted: bool,
     ) -> InspectionSummaryExportResponse:
         export_job = InspectionSummaryExportService._get_export_job_or_404(
             db=db,
             export_job_id=export_job_id,
-            authenticated_employee_code=authenticated_employee_code,
             include_deleted=include_deleted,
         )
 
@@ -198,12 +185,10 @@ class InspectionSummaryExportService:
         *,
         db: Session,
         export_job_id: int,
-        authenticated_employee_code: str,
     ) -> FileResponse:
         export_job = InspectionSummaryExportService._get_export_job_or_404(
             db=db,
             export_job_id=export_job_id,
-            authenticated_employee_code=authenticated_employee_code,
             include_deleted=False,
         )
 
@@ -253,22 +238,16 @@ class InspectionSummaryExportService:
         *,
         db: Session,
         export_job_id: int,
-        authenticated_employee_code: str,
         updated_by: str,
     ) -> InspectionSummaryExportResponse:
-        InspectionSummaryExportService._ensure_actor_matches(
-            authenticated_employee_code=authenticated_employee_code,
-            claimed_employee_code=updated_by,
-        )
         InspectionSummaryExportService._ensure_employee_exists(
             db=db,
-            employee_code=authenticated_employee_code,
+            employee_code=updated_by,
         )
 
         export_job = InspectionSummaryExportService._get_export_job_or_404(
             db=db,
             export_job_id=export_job_id,
-            authenticated_employee_code=authenticated_employee_code,
             include_deleted=False,
             for_update=True,
         )
@@ -280,7 +259,7 @@ class InspectionSummaryExportService:
             )
 
         export_job.job_status = InspectionSummaryExportService.STATUS_CANCELLED
-        export_job.updated_by = authenticated_employee_code
+        export_job.updated_by = updated_by
         export_job.completed_at = datetime.now()
         export_job.error_message = None
 
@@ -296,22 +275,16 @@ class InspectionSummaryExportService:
         *,
         db: Session,
         export_job_id: int,
-        authenticated_employee_code: str,
         updated_by: str,
     ) -> InspectionSummaryExportResponse:
-        InspectionSummaryExportService._ensure_actor_matches(
-            authenticated_employee_code=authenticated_employee_code,
-            claimed_employee_code=updated_by,
-        )
         InspectionSummaryExportService._ensure_employee_exists(
             db=db,
-            employee_code=authenticated_employee_code,
+            employee_code=updated_by,
         )
 
         export_job = InspectionSummaryExportService._get_export_job_or_404(
             db=db,
             export_job_id=export_job_id,
-            authenticated_employee_code=authenticated_employee_code,
             include_deleted=False,
             for_update=True,
         )
@@ -332,7 +305,7 @@ class InspectionSummaryExportService:
         export_job.started_at = None
         export_job.completed_at = None
         export_job.expires_at = None
-        export_job.updated_by = authenticated_employee_code
+        export_job.updated_by = updated_by
 
         InspectionSummaryExportService._commit_and_refresh(
             db=db,
@@ -346,22 +319,16 @@ class InspectionSummaryExportService:
         *,
         db: Session,
         export_job_id: int,
-        authenticated_employee_code: str,
         updated_by: str,
     ) -> None:
-        InspectionSummaryExportService._ensure_actor_matches(
-            authenticated_employee_code=authenticated_employee_code,
-            claimed_employee_code=updated_by,
-        )
         InspectionSummaryExportService._ensure_employee_exists(
             db=db,
-            employee_code=authenticated_employee_code,
+            employee_code=updated_by,
         )
 
         export_job = InspectionSummaryExportService._get_export_job_or_404(
             db=db,
             export_job_id=export_job_id,
-            authenticated_employee_code=authenticated_employee_code,
             include_deleted=False,
             for_update=True,
         )
@@ -373,7 +340,7 @@ class InspectionSummaryExportService:
             )
 
         export_job.mark_flag = True
-        export_job.updated_by = authenticated_employee_code
+        export_job.updated_by = updated_by
 
         InspectionSummaryExportService._commit_and_refresh(
             db=db,
@@ -385,20 +352,14 @@ class InspectionSummaryExportService:
         *,
         db: Session,
         export_job_id: int,
-        authenticated_employee_code: str,
         include_deleted: bool,
         for_update: bool = False,
     ) -> ReportExportJob:
-        InspectionSummaryExportService._ensure_actor_matches(
-            authenticated_employee_code=authenticated_employee_code,
-            claimed_employee_code=authenticated_employee_code,
-        )
         statement = select(ReportExportJob).where(
             ReportExportJob.report_export_job_id == export_job_id,
             ReportExportJob.queue_key
             == InspectionSummaryExportService.get_report_export_queue_key(),
             ReportExportJob.report_type == InspectionSummaryExportService.REPORT_TYPE_INSPECTION_SUMMARY,
-            ReportExportJob.requested_by == authenticated_employee_code,
         )
 
         if not include_deleted:
@@ -420,24 +381,6 @@ class InspectionSummaryExportService:
         return export_job
 
     @staticmethod
-    def _ensure_actor_matches(
-        *,
-        authenticated_employee_code: str,
-        claimed_employee_code: str,
-    ) -> None:
-        """Caller must obtain authenticated_employee_code from verified auth."""
-        if not authenticated_employee_code:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Authentication required",
-            )
-        if authenticated_employee_code != claimed_employee_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Employee code does not match authenticated user",
-            )
-
-    @staticmethod
     def _ensure_employee_exists(
         *,
         db: Session,
@@ -447,6 +390,7 @@ class InspectionSummaryExportService:
             select(
                 exists().where(
                     Employees.employee_code == employee_code,
+                    Employees.is_active.is_(True),
                 ),
             ),
         )
