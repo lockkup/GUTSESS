@@ -653,3 +653,24 @@
     font-size: 15px;
   }
 }
+
+/* ปุ่มย้อนกลับลอยเฉพาะหน้าข้อมูลหน่วยงานบนมือถือ */
+@media (max-width: 480px) {
+  .pageCard:global(.guts-home-card) {
+    padding-bottom: calc(110px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .fixedBackBar:global(.guts-fv-bottom) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    margin: 0;
+    padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+    background: #ffffff;
+    border-radius: 0;
+    box-sizing: border-box;
+    z-index: 10;
+  }
+}

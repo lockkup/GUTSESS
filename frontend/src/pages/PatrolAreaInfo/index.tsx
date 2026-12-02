@@ -745,7 +745,7 @@ export default function PatrolAreaInfo({
     <main className="guts-bg">
       <div className="guts-home">
         <section
-          className="guts-home-card"
+          className={`guts-home-card ${styles.pageCard}`}
           aria-label="PatrolAreaInfo"
         >
           <Header
@@ -1192,7 +1192,7 @@ export default function PatrolAreaInfo({
             closeOnEsc={false}
           />
 
-          <div className="guts-fv-bottom">
+          <div className={`guts-fv-bottom ${styles.fixedBackBar}`}>
             <BackButton
               onClick={onBack}
               className="guts-fv-backBtn"

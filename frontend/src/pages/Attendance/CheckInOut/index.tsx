@@ -384,7 +384,7 @@ export default function CheckInOut({
               ))}
             </div>
           ) : null}
-          {isCheckpointMode && unitName ? (
+          {unitName ? (
             <div className={styles.unitNameText}>หน่วยงาน: {unitName}</div>
           ) : null}
           <div

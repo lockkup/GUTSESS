@@ -93,7 +93,7 @@ export type GoCheckInOutPayload = {
   shiftId: number;
 
   mode: CheckInOutMode;
-  passedLocation: PassedLocation;
+  passedLocation: PassedLocation | null;
 };
 
 type Props = {
@@ -2658,6 +2658,21 @@ export default function Checkpoint({
       return;
     }
 
+    // Resume the current employee's planned report without another GPS check.
+    // App.tsx verifies the open time record before opening the report.
+    if (mode === "checkout" && row.assignmentStatus === "in_progress" &&
+        row.inProgressEmployeeCode === normalizedEmpCode) {
+      onGoCheckInOut({
+        assignmentId: row.assignmentId,
+        unitName: row.unitName,
+        patrolAreaValues,
+        shiftId: row.actionShiftId,
+        mode,
+        passedLocation: null,
+      });
+      return;
+    }
+
     const passedLocation = await checkLocationBeforeGoCheckInOut(row);
 
     logDev("[Checkpoint] PASSED LOCATION RESULT", {
@@ -3131,7 +3146,7 @@ export default function Checkpoint({
                       : !canGoCheckInOutByStatus ||
                         !isSelectedCurrentShift ||
                         !row.canAction ||
-                        settingLoading ||
+                        (settingLoading && row.status !== "progress") ||
                         isCheckingLocation ||
                         isSavingCall ||
                         isReservationActionLoading;

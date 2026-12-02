@@ -3899,7 +3899,7 @@ class PatrolReportPdfService:
         count_items = items_by_section[1]
         counts: list[list[Any]] = [[
             Paragraph(value, styles["planned_table_header"])
-            for value in ("ลำดับ", "ตำแหน่ง", "รวม", "ขาด", "หน่วย")
+            for value in ("ลำดับ", "ตำแหน่ง", "รวม", "ขาดจุด", "หน่วย")
         ]]
         for item in count_items:
             counts.append([

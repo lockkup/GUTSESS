@@ -90,7 +90,7 @@ type SelectedCheckpoint = {
    */
   patrolAreaValues: string[];
   mode: CheckpointActionMode;
-  passedLocation: PassedLocation;
+  passedLocation: PassedLocation | null;
   /**
    * ใช้เฉพาะกรณีมาจากหน้า Checkpoint / ตารางงานสายตรวจ
    * ใช้ส่งต่อเพื่อบันทึกลง time_record.shift_id
@@ -110,7 +110,7 @@ type GoCheckInOutPayload = {
    */
   patrolAreaValues: string[];
   mode: CheckpointActionMode;
-  passedLocation: PassedLocation;
+  passedLocation: PassedLocation | null;
   /**
    * รับมาจากหน้า Checkpoint / ตารางงานสายตรวจ
    */
@@ -528,6 +528,8 @@ function getBestPositionForPlannedCheckout(opts: {
  * backend verification endpoint and radius/grace policy as Checkpoint.
  * No report data or time_record is changed unless this verification passes.
  */
+class PlannedCheckoutOutOfAreaError extends Error {}
+
 async function verifyPlannedCheckoutLocation(
   assignmentId: number,
   unitName: string,
@@ -587,7 +589,7 @@ async function verifyPlannedCheckoutLocation(
       ? ` ระยะห่างประมาณ ${Math.round(result.distance_meter as number)} เมตรจากจุดตรวจที่เลือก`
       : "";
     const message = result.message || "คุณอยู่นอกพื้นที่ที่กำหนด";
-    throw new Error(distance && !message.includes("ระยะห่าง") ? message + distance : message);
+    throw new PlannedCheckoutOutOfAreaError(distance && !message.includes("ระยะห่าง") ? message + distance : message);
   }
 
   return { latitude, longitude, accuracy: roundedAccuracy };
@@ -1254,11 +1256,6 @@ export default function App() {
         return;
       }
       setAttendanceLocations(locations);
-      if (locations.length === 1) {
-        await selectAttendanceLocation(locations[0]);
-        push("checkInOut");
-        return;
-      }
       push("locationSelect");
     } catch (error) {
       console.error("goDirectCheckInOut error:", error);
@@ -1565,6 +1562,10 @@ export default function App() {
       throw new Error(
         "รายการนี้แสดงว่าอยู่ระหว่างการเข้าตรวจ แต่ไม่พบข้อมูล Check-in ค้างของพนักงานสำหรับ Assignment นี้ กรุณารีเฟรชตารางงานและตรวจสอบรายการอีกครั้ง",
       );
+    }
+
+    if (!hasOpenCheckIn && !payload.passedLocation) {
+      throw new Error("ไม่พบพิกัดที่ผ่านการตรวจสอบสำหรับการเข้าตรวจใหม่");
     }
 
     // รองรับ Check-in ค้างที่สร้างก่อนเพิ่ม Planned ensure ด้วย
@@ -2508,6 +2509,12 @@ export default function App() {
         checkoutAssignment.assignmentId,
         checkoutAssignment.unitName,
       );
+    } catch (error) {
+      if (error instanceof PlannedCheckoutOutOfAreaError) {
+        setOutOfAreaModalOpen(true);
+        return;
+      }
+      throw error;
     } finally {
       setIsCheckingPlannedCheckoutLocation(false);
     }
@@ -2803,8 +2810,12 @@ export default function App() {
           assignmentId={selectedCheckpoint?.assignmentId ?? null}
           unitName={
             selectedCheckpoint?.unitName ??
-            selectedAttendanceLocation?.locationName ??
-            null
+            (selectedAttendanceLocation
+              ? [
+                  selectedAttendanceLocation.contractCode,
+                  selectedAttendanceLocation.locationName,
+                ].filter(Boolean).join("-")
+              : null)
           }
           passedLocation={selectedCheckpoint?.passedLocation ?? null}
           patrolAreaValues={selectedCheckpoint?.patrolAreaValues ?? null}
