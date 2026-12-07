@@ -3895,6 +3895,25 @@ class PatrolReportPdfService:
         }
         blocks: list[Any] = []
 
+        def empty_section(heading: Table) -> Table:
+            """Keep an empty section heading and its dash together."""
+            body = Table([[Paragraph("-", styles["planned_text"])]],
+                         colWidths=[width], hAlign="LEFT")
+            body.setStyle(TableStyle([
+                ("BOX", (0, 0), (-1, -1), .35, colors.HexColor("#9CA3AF")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            return Table([[[heading, body]]], colWidths=[width],
+                         hAlign="LEFT", style=TableStyle([
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ]))
+
         # Section 1: only headcount rows display numeric personnel totals.
         count_items = items_by_section[1]
         counts: list[list[Any]] = [[
@@ -3911,6 +3930,8 @@ class PatrolReportPdfService:
                           else "-", styles["planned_absent"]),
                 Paragraph(html.escape(item.unit), styles["planned_center"]),
             ])
+        if not count_items:
+            counts.append([Paragraph("-", styles["planned_text"]), "", "", "", ""])
         headcounts = Table(counts,
                            colWidths=[11*mm, 34*mm, 12*mm, 13*mm, 22.5*mm],
                            repeatRows=1, hAlign="LEFT")
@@ -3924,6 +3945,10 @@ class PatrolReportPdfService:
             ("TOPPADDING", (0, 0), (-1, -1), 3),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ]))
+        if not count_items:
+            headcounts.setStyle(TableStyle([
+                ("SPAN", (0, 1), (-1, 1)),
+            ]))
         heading = unit._planned_section_heading(titles[1], styles, width, 1)
         headcount_components: list[Any] = [heading, headcounts]
         if report.additional_note:
@@ -3950,7 +3975,7 @@ class PatrolReportPdfService:
         section_two = items_by_section[2]
         heading_two = unit._planned_section_heading(titles[2], styles, width, 2)
         if not section_two:
-            blocks.append(heading_two)
+            blocks.append(empty_section(heading_two))
         else:
             for site_index, item in enumerate(section_two):
                 # Limit to small groups so an unusually large site's staffing
@@ -3979,6 +4004,10 @@ class PatrolReportPdfService:
         for section_no in range(3, 8):
             rows = items_by_section[section_no]
             if not rows:
+                section_header = unit._planned_section_heading(
+                    titles[section_no], styles, width, section_no,
+                )
+                blocks.append(empty_section(section_header))
                 continue
             for index, item in enumerate(rows):
                 detail_text = f"{section_no}.{item.sequence_no} {item.section_item}"

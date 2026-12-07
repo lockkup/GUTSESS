@@ -117,24 +117,10 @@ def _mode_on_date(
     periods: list[InspectionSummaryRulePeriod],
     target: date,
 ) -> str | None:
-    """Rule ที่มีผลในวันนั้น โดยเรียงตาม effective/version จริง"""
-    applicable = [
-        period
-        for period in periods
-        if period.effective_from <= target
-        and (period.effective_to is None or period.effective_to >= target)
-    ]
-    if not applicable:
-        return None
-    chosen = max(
-        applicable,
-        key=lambda period: (
-            period.effective_from,
-            period.version_no,
-            period.rule_set_id,
-        ),
-    )
-    return chosen.inspection_mode
+    """Resolve inspection mode using the effective Rule Set."""
+    period = _period_for_date(periods, target)
+    return period.inspection_mode if period is not None else None
+
 
 
 def _month_frequency(
@@ -165,7 +151,7 @@ def _period_for_date(
     periods: list[InspectionSummaryRulePeriod],
     target: date,
 ) -> InspectionSummaryRulePeriod | None:
-    """Resolve the effective Rule Set on a specific date (read-only)."""
+    """Resolve the effective Rule Set; prefer newer versions on overlap."""
     applicable = [
         period
         for period in periods
@@ -175,7 +161,7 @@ def _period_for_date(
     return max(
         applicable,
         key=lambda period: (
-            period.effective_from, period.version_no, period.rule_set_id,
+            period.version_no, period.effective_from, period.rule_set_id,
         ),
         default=None,
     )
