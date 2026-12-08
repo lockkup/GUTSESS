@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import calendar
 from datetime import date, datetime, time, timedelta
+from typing import Iterable
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
@@ -165,6 +166,22 @@ def _period_for_date(
         ),
         default=None,
     )
+
+
+def _requires_call_in_month(
+    periods: list[InspectionSummaryRulePeriod],
+    call_required_rule_set_ids: set[int],
+    first_day: date,
+    last_day: date,
+) -> bool:
+    """Report call requirements only from Rule Sets effective on a report day."""
+    current = first_day
+    while current <= last_day:
+        period = _period_for_date(periods, current)
+        if period is not None and period.rule_set_id in call_required_rule_set_ids:
+            return True
+        current += timedelta(days=1)
+    return False
 
 
 def _is_effective_plan_assignment(
@@ -371,6 +388,40 @@ def _format_frequency_with_weekdays(
     # Preserve date-scoped history for modes without configured weekdays,
     # or when no usable planned weekday evidence is present.
     return "\n".join(chunks)
+
+
+def _load_latest_assignment_calls(
+    db: Session,
+    assignment_ids: Iterable[int],
+) -> dict[int, tuple[int, datetime]]:
+    """Read the latest active, non-deleted call per Assignment in batches."""
+    ids = sorted(set(assignment_ids))
+    latest: dict[int, tuple[int, datetime]] = {}
+    if not ids:
+        return latest
+
+    stmt = text(
+        """
+        SELECT assignment_id, call_status, call_datetime
+        FROM checkpoint_assignment_call
+        WHERE assignment_id IN :assignment_ids
+          AND is_active = 1
+          AND mark_flag = 0
+        ORDER BY assignment_id, call_datetime DESC, assignment_call_id DESC
+        """
+    ).bindparams(bindparam("assignment_ids", expanding=True))
+    for offset in range(0, len(ids), 1000):
+        call_rows = db.execute(
+            stmt, {"assignment_ids": ids[offset:offset + 1000]}
+        ).mappings().all()
+        for call in call_rows:
+            assignment_id = int(call["assignment_id"])
+            if assignment_id not in latest:
+                latest[assignment_id] = (
+                    int(call["call_status"]),
+                    _as_datetime(call["call_datetime"]),
+                )
+    return latest
 
 
 class InspectionSummaryService:
@@ -600,7 +651,15 @@ class InspectionSummaryService:
                 rs.version_no,
                 rs.effective_from,
                 rs.effective_to,
-                rs.inspection_mode
+                rs.inspection_mode,
+                EXISTS (
+                    SELECT 1
+                    FROM checkpoint_schedule_rule AS sr
+                    WHERE sr.rule_set_id = rs.rule_set_id
+                      AND sr.require_call = 1
+                      AND sr.is_active = 1
+                      AND sr.mark_flag = 0
+                ) AS requires_call
             FROM checkpoint_schedule_rule_set AS rs
             WHERE rs.route_site_location_id IN :route_ids
               AND rs.effective_from <= :last_day
@@ -623,6 +682,11 @@ class InspectionSummaryService:
 
         rule_periods_by_site: dict[int, list[InspectionSummaryRulePeriod]] = {
             site_id: [] for site_id in route_site_location_ids
+        }
+        call_required_rule_set_ids = {
+            int(item["rule_set_id"])
+            for item in rule_sets
+            if int(item["requires_call"]) == 1
         }
         for item in rule_sets:
             site_id = int(item["route_site_location_id"])
@@ -717,6 +781,11 @@ class InspectionSummaryService:
             },
         ).mappings().all()
 
+        # Read calls separately: never multiply rows in vw_inspection_summary.
+        latest_calls = _load_latest_assignment_calls(
+            db, (int(item["assignment_id"]) for item in assignments)
+        )
+
         # ============================================================
         # เตรียมแถวรายงานตามหน่วยงาน
         # ============================================================
@@ -751,6 +820,12 @@ class InspectionSummaryService:
                 frequency=frequency,
                 frequency_source=frequency_source,
                 rule_periods=site_rule_periods,
+                requires_call=_requires_call_in_month(
+                    site_rule_periods,
+                    call_required_rule_set_ids,
+                    first_day,
+                    last_day,
+                ),
                 days=[
                     InspectionSummaryDay(day=day)
                     for day in range(1, days_in_month + 1)
@@ -840,7 +915,7 @@ class InspectionSummaryService:
 
             has_checkin_checkout = bool(item["checkin"] and item["checkout"])
             has_planned_report = work_report_id is not None
-            counted_as_completed = (
+            completed_by_visit = (
                 assignment_status == "completed"
                 and started_at is not None
                 and completed_at is not None
@@ -849,20 +924,35 @@ class InspectionSummaryService:
             )
 
             assignment_id = int(item["assignment_id"])
+            call_status, call_datetime = latest_calls.get(assignment_id, (None, None))
+            completed_by_call = (
+                assignment_status != "cancelled"
+                and call_status == 1
+                and not completed_by_visit
+            )
+            counted_as_completed = completed_by_visit or completed_by_call
             if is_effective_plan and assignment_status != "cancelled":
                 effective_plan_ids_by_site[route_site_location_id].add(
                     assignment_id
                 )
 
-            # Skip only an obsolete, unvisited plan. Preserve Check-in/out
-            # evidence even if it originated from a superseded Rule Set.
+            # Skip only an obsolete plan without visit or successful call evidence.
+            # Preserve actual inspection evidence from superseded Rule Sets.
             if (
                 not is_effective_plan
                 and started_at is None
                 and time_record_id is None
                 and completed_at is None
+                and not completed_by_call
             ):
                 continue
+
+            if (
+                call_status is not None
+                and assignment_status != "cancelled"
+                and first_day <= planned_date <= last_day
+            ):
+                report_row.has_call_record = True
 
             event = InspectionSummaryEvent(
                 assignment_id=assignment_id,
@@ -896,6 +986,9 @@ class InspectionSummaryService:
                 has_checkin_checkout=has_checkin_checkout,
                 has_planned_report=has_planned_report,
                 counted_as_completed=counted_as_completed,
+                call_status=call_status,
+                call_datetime=call_datetime,
+                completed_by_call=completed_by_call,
             )
             report_row.events.append(event)
 
@@ -951,9 +1044,11 @@ class InspectionSummaryService:
             # ผลตรวจ: จัดลงวันที่ของ Assignment.work_date เหมือน PDF
             # แม้ตรวจกลางคืนข้ามเที่ยงคืน ก็อยู่วันของรอบงานเดิม
             # วัน/เวลาตรวจจริงคงอยู่ใน event.actual_date และ started_at
-            completed_report_date = _completed_report_date(
-                planned_date=planned_date,
-                started_at=started_at,
+            completed_report_date = (
+                planned_date if completed_by_call else _completed_report_date(
+                    planned_date=planned_date,
+                    started_at=started_at,
+                )
             )
             if (
                 counted_as_completed
@@ -963,7 +1058,7 @@ class InspectionSummaryService:
                 completed_day = report_row.days[completed_report_date.day - 1]
                 effective_shift = (
                     actual_shift_id
-                    if actual_shift_id in (1, 2)
+                    if not completed_by_call and actual_shift_id in (1, 2)
                     else planned_shift_id
                 )
 

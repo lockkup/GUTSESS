@@ -20,6 +20,13 @@ import { TbCamera, TbCameraOff } from "react-icons/tb";
 import { FaPersonWalking } from "react-icons/fa6";
 import type { PlanDetailModalValue, PlanEmployeeSearchResult } from "@/components/RecorPlan/PlanDetailModal";
 import styles from "./RecorPlan.module.css";
+import { workReportService } from "@/services/workReport.service";
+import {
+  assertPlannedPersonnelCodes,
+  getPlannedPersonnelCode,
+  replacePlannedPersonnelCode,
+} from "@/services/workReportPlannedLookup.service";
+import type { WorkReportPersonnelPositionResponse } from "@/services/workReport.service";
 
 type SectionNo = "2" | "3" | "4" | "5" | "6" | "7";
 type DetailNo = "appearance" | "staffing";
@@ -31,7 +38,7 @@ type ReportRow = {
   // ข้อมูลจาก PlanDetailModal — ยังคง text เพื่อรองรับข้อมูลรายการเดิม
   detail?: string;
   staffName?: string;
-  employeeCode?: string;
+  personnelCode?: string;
   appearanceIssue?: string;
   namePrefix?: string;
   position?: string;
@@ -42,10 +49,11 @@ type EditorState =
   | { kind: "item"; sectionNo: SectionNo; rowId: string | null }
   | { kind: "detail"; detailType: DetailNo; siteId: string; rowId: string | null };
 type SiteDetails = Record<DetailNo, ReportRow[]>;
-// หัวข้อ 1 เป็นรายการที่ผู้ใช้เพิ่มเอง; ไม่ใช้รหัสตำแหน่งจากมาสเตอร์
+// หัวข้อ 1 ใช้ตำแหน่งจาก Master; ข้อมูลเดิมยังรองรับรหัสตำแหน่งเป็น NULL
 // รองรับ id ชั่วคราวจากฟอร์มและ id จริงที่ Backend คืนมา
 type HeadcountRow = {
   id?: string;
+  personnel_position_id?: number | null;
   position: string;
   total: number;
   absent: number;
@@ -141,7 +149,7 @@ type Props = {
     params: PreparePlannedReportParams,
   ) => Promise<PlannedReportPrepared>;
   /** เชื่อม API ค้นหาพนักงานจากหน้าที่เรียก RecorPlan (ถ้ามี) */
-  onSearchEmployee?: (employeeCode: string) => Promise<PlanEmployeeSearchResult | null>;
+  onSearchEmployee?: (personnelCode: string) => Promise<PlanEmployeeSearchResult | null>;
   onBack: () => void;
   /** Restore section-2 stage drafts from IndexedDB on this browser after A/B/C lookup. */
   onLoadSiteDrafts?: (shift: GuardDutyShift) => Promise<PersistedSiteDraft | null>;
@@ -234,10 +242,11 @@ class RequiredGuardPhotoError extends Error {
   }
 }
 
-/** สร้างแถวกำลังพลจากข้อมูลบันทึก โดยไม่พกฟิลด์จากมาสเตอร์ */
+/** สร้างแถวกำลังพลจากข้อมูลบันทึก โดยคงรหัสตำแหน่งจาก Master */
 function normalizeHeadcounts(rows: HeadcountRow[], copyIds = false): HeadcountRow[] {
   return rows.map((row) => ({
     id: copyIds ? nextRowId() : (row.id || nextRowId()),
+    personnel_position_id: row.personnel_position_id ?? null,
     position: row.position,
     total: row.total,
     absent: row.absent,
@@ -391,12 +400,18 @@ function reconcileSavedIds(
   const headcounts = submitted.headcounts.map((row, index) => {
     const stored = saved.headcounts[index];
     if (!stored?.id || !isDatabaseId(stored.id) ||
+        (row.personnel_position_id != null &&
+          stored.personnel_position_id !== row.personnel_position_id) ||
         stored.position.trim() !== row.position.trim() ||
         (stored.unit ?? "คน").trim() !== (row.unit ?? "คน").trim() ||
         stored.total !== row.total || stored.absent !== row.absent) {
       throw new Error("ไม่สามารถจับคู่ ID ตำแหน่งกำลังพลหลังบันทึกได้");
     }
-    return { ...row, id: stored.id };
+    return {
+      ...row,
+      id: stored.id,
+      personnel_position_id: stored.personnel_position_id ?? null,
+    };
   });
 
   const sections = { ...submitted.sections };
@@ -695,12 +710,18 @@ function reconcilePatchedIds(
     headcounts = current.headcounts.map((row, index) => {
       const stored = saved.headcounts[index];
       if (!stored || !validId(stored.id) ||
+          (row.personnel_position_id != null &&
+            stored.personnel_position_id !== row.personnel_position_id) ||
           stored.position.trim() !== row.position.trim() ||
           (stored.unit ?? "คน").trim() !== (row.unit ?? "คน").trim() ||
           stored.total !== row.total || stored.absent !== row.absent) {
         throw new Error("ไม่สามารถจับคู่ ID กำลังพลหลังบันทึกได้");
       }
-      return { ...row, id: stored.id };
+      return {
+        ...row,
+        id: stored.id,
+        personnel_position_id: stored.personnel_position_id ?? null,
+      };
     });
   }
 
@@ -1223,6 +1244,42 @@ export default function WorkRecordReportPlan({
   const [selectedSiteId, setSelectedSiteId] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [manpowerEditor, setManpowerEditor] = useState<{ rowId: string | null } | null>(null);
+  const [manpowerPositions, setManpowerPositions] = useState<WorkReportPersonnelPositionResponse[]>([]);
+  const [manpowerPositionsLoading, setManpowerPositionsLoading] = useState(false);
+  const [manpowerPositionsError, setManpowerPositionsError] = useState("");
+  const addingManpower = manpowerEditor !== null && manpowerEditor.rowId === null;
+
+  // โหลด Master เมื่อเปิดหน้าต่างเพิ่มเท่านั้น ไม่กระทบการโหลดรายงาน A/B/C
+  useEffect(() => {
+    if (!addingManpower) return;
+    let cancelled = false;
+    setManpowerPositions([]);
+    setManpowerPositionsLoading(true);
+    setManpowerPositionsError("");
+
+    void workReportService.getWorkReportPersonnelPositions()
+      .then((positions) => {
+        if (cancelled) return;
+        if (!Array.isArray(positions)) {
+          throw new Error("Backend ส่งรายการตำแหน่งกำลังพลไม่ถูกต้อง");
+        }
+        setManpowerPositions(positions
+          .filter((item) => item.is_active && !item.mark_flag)
+          .sort((a, b) => a.sequence_no - b.sequence_no ||
+            a.personnel_position_id - b.personnel_position_id));
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setManpowerPositionsError(error instanceof Error && error.message
+            ? error.message : "โหลดรายการตำแหน่งกำลังพลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setManpowerPositionsLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [addingManpower]);
   const [busy, setBusy] = useState(false);
   const saveInFlightRef = useRef(false);
   const [message, setMessage] = useState("");
@@ -1706,6 +1763,7 @@ export default function WorkRecordReportPlan({
       throw new RequiredGuardPhotoError();
     }
 
+    assertPlannedPersonnelCodes(draft);
     const changes = previous ? makePlannedChanges(draft, previous) : undefined;
     // Even if the main report has no field changes, explicitly confirm any
     // persisted per-site drafts before leaving this shift.
@@ -1922,24 +1980,71 @@ export default function WorkRecordReportPlan({
       return;
     }
     if (formLocked) return;
-    if (requireSavedEditConfirmation(() => {
+    const open = () => {
+      if (rowId === null) {
+        setManpowerPositions([]);
+        setManpowerPositionsError("");
+        setManpowerPositionsLoading(true);
+      }
       setManpowerEditor({ rowId });
       setMessage("");
-    })) return;
-    setManpowerEditor({ rowId });
+    };
+    if (requireSavedEditConfirmation(open)) return;
+    open();
+  }
+
+  function addManpowerPositionsFromModal(values: PlanManpowerModalValue[]) {
+    if (!addingManpower || formLocked || manpowerPositionsLoading || manpowerPositionsError) {
+      throw new Error("ระบบยังไม่พร้อมเพิ่มตำแหน่งกำลังพล");
+    }
+    if (!values.length) return;
+
+    const existingIds = new Set(draft.headcounts.map((row) => row.personnel_position_id));
+    const existingNames = new Set(draft.headcounts.map((row) => row.position.trim().toLowerCase()));
+    const master = new Map(manpowerPositions.map((row) => [row.personnel_position_id, row]));
+    const newRows: HeadcountRow[] = [];
+
+    for (const value of values) {
+      const id = value.personnel_position_id;
+      const position = id == null ? undefined : master.get(id);
+      if (!position || !position.is_active || position.mark_flag) {
+        throw new Error("ไม่พบตำแหน่งกำลังพลที่เปิดใช้งาน กรุณาเปิดรายการใหม่");
+      }
+      const name = position.position_name.trim().toLowerCase();
+      if (existingIds.has(position.personnel_position_id) || existingNames.has(name)) {
+        throw new Error(`มีตำแหน่ง ${position.position_name} ในรายงานแล้ว`);
+      }
+      existingIds.add(position.personnel_position_id);
+      existingNames.add(name);
+      newRows.push({
+        id: nextRowId(),
+        personnel_position_id: position.personnel_position_id,
+        position: position.position_name,
+        total: 0,
+        absent: 0,
+        unit: "คน",
+      });
+    }
+
+    // เพิ่มในฟอร์มเท่านั้น การบันทึกจริงยังใช้ Draft API เดิม
+    setDraft((current) => ({
+      ...current,
+      headcounts: [...current.headcounts, ...newRows],
+    }));
+    setManpowerEditor(null);
     setMessage("");
   }
 
   function saveManpowerFromModal(value: PlanManpowerModalValue) {
-    if (!manpowerEditor) return;
+    if (!manpowerEditor || manpowerEditor.rowId === null) return;
 
     setDraft((current) => ({
       ...current,
-      headcounts: manpowerEditor.rowId === null
-        ? [...current.headcounts, { id: nextRowId(), ...value }]
-        : current.headcounts.map((row) =>
-            row.id === manpowerEditor.rowId ? { ...row, ...value } : row,
-          ),
+      headcounts: current.headcounts.map((row) =>
+        row.id === manpowerEditor.rowId
+          ? { ...row, ...value, personnel_position_id: row.personnel_position_id ?? null }
+          : row,
+      ),
     }));
     setManpowerEditor(null);
     setMessage("");
@@ -2046,11 +2151,10 @@ export default function WorkRecordReportPlan({
         ? rows.map((row) =>
             row.id === rowId
               ? {
-                  ...row,
+                  ...replacePlannedPersonnelCode(row, value.personnelCode),
                   text,
                   detail: value.detail,
                   staffName: value.staffName,
-                  employeeCode: value.employeeCode,
                   appearanceIssue: value.appearanceIssue,
                   namePrefix: value.namePrefix ?? "",
                   position: value.position,
@@ -2066,7 +2170,7 @@ export default function WorkRecordReportPlan({
               text,
               detail: value.detail,
               staffName: value.staffName,
-              employeeCode: value.employeeCode,
+              personnelCode: value.personnelCode,
               appearanceIssue: value.appearanceIssue,
               namePrefix: value.namePrefix ?? "",
               position: value.position,
@@ -2267,6 +2371,17 @@ export default function WorkRecordReportPlan({
           },
         }
       : draft;
+
+    // ตรวจรหัสที่ขัดแย้งจากแบบร่างเก่า ก่อนส่งรายงานหลักหรือออกงาน
+    // ยังอนุญาตให้เก็บแบบร่างรายป้อมใน IndexedDB โดยไม่ทำข้อมูลที่กรอกไว้หาย
+    if (!siteRename) {
+      try {
+        assertPlannedPersonnelCodes(draftToSave);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "กรุณาตรวจสอบรหัส รปภ.");
+        return false;
+      }
+    }
 
     // ปุ่มในหน้าย่อยตรวจเฉพาะป้อมนั้น; ปุ่มบันทึกรายงานหลัก/ออกงานตรวจทุกป้อม
     // รูปจากต้นแบบ Case B ไม่ถูกคัดลอกมา จึงต้องถ่ายจริงในรอบตรวจปัจจุบัน
@@ -2946,20 +3061,24 @@ export default function WorkRecordReportPlan({
       {manpowerEditor && (() => {
         const rowIndex = draft.headcounts.findIndex((row) => row.id === manpowerEditor.rowId);
         const currentRow = rowIndex >= 0 ? draft.headcounts[rowIndex] : null;
-        const itemNumber = `1.${rowIndex >= 0 ? rowIndex + 1 : draft.headcounts.length + 1}`;
 
         return (
           <PlanManpowerModal
             open
             editing={manpowerEditor.rowId !== null}
-            itemNumber={itemNumber}
             initialValue={currentRow ? {
               position: currentRow.position,
+              personnel_position_id: currentRow.personnel_position_id ?? null,
               total: currentRow.total,
               absent: currentRow.absent,
               unit: currentRow.unit ?? "คน",
             } : null}
-            disabled={busy}
+            disabled={formLocked}
+            positions={manpowerPositions}
+            existingPositions={draft.headcounts}
+            positionsLoading={manpowerPositionsLoading}
+            positionsError={manpowerPositionsError}
+            onAddPositions={addManpowerPositionsFromModal}
             onClose={() => setManpowerEditor(null)}
             onSave={saveManpowerFromModal}
             onDelete={manpowerEditor.rowId !== null
@@ -3032,7 +3151,7 @@ export default function WorkRecordReportPlan({
             initialValue={{
               detail: currentRow?.detail ?? (editor.detailType === "appearance" ? currentRow?.text ?? "" : ""),
               staffName: currentRow?.staffName ?? (editor.detailType === "staffing" ? currentRow?.text ?? "" : ""),
-              employeeCode: currentRow?.employeeCode ?? "",
+              personnelCode: currentRow ? getPlannedPersonnelCode(currentRow) : "",
               appearanceIssue: currentRow?.appearanceIssue ?? "",
               namePrefix: currentRow?.namePrefix ?? "",
               position: currentRow?.position ?? "",

@@ -9,6 +9,73 @@ import type {
 
 const BASE_PATH = "/work-reports/planned";
 
+/** Compatibility is limited to old planned-report personnel rows, never the login/audit user. */
+type PersonnelRow = { id: string; personnelCode?: string; staffName?: string; text?: string };
+type LegacyPersonnelRow = PersonnelRow & { employeeCode?: unknown };
+type PlannedPersonnelDraft = {
+  sections: { "2": { id: string; text: string }[] };
+  siteDetails: Record<string, { appearance: PersonnelRow[]; staffing: PersonnelRow[] }>;
+};
+
+function inspectPersonnelCode(row: PersonnelRow): { code: string; conflict: boolean } {
+  const legacy = (row as LegacyPersonnelRow).employeeCode;
+  const current = row.personnelCode;
+  const code = typeof current === "string" ? current.trim() : "";
+  const oldCode = typeof legacy === "string" ? legacy.trim() : "";
+  const conflict = (current != null && typeof current !== "string") ||
+    (legacy != null && typeof legacy !== "string") ||
+    Boolean(code && oldCode && code !== oldCode);
+  return { code: code || oldCode, conflict };
+}
+
+/** Explicitly confirmed code from the modal: discard the legacy key, not the other row data. */
+export function replacePlannedPersonnelCode<T extends PersonnelRow>(row: T, code: string): T {
+  const next = { ...row } as T & { employeeCode?: unknown };
+  delete next.employeeCode;
+  next.personnelCode = code.trim();
+  return next;
+}
+
+/** A conflicting old draft must be searched again, not silently assigned to either guard. */
+export function getPlannedPersonnelCode(row: PersonnelRow): string {
+  const { code, conflict } = inspectPersonnelCode(row);
+  return conflict ? "" : code;
+}
+
+function normalizePersonnelRow<T extends PersonnelRow>(row: T): T {
+  const { code, conflict } = inspectPersonnelCode(row);
+  // Preserve both original values until the user explicitly resolves a conflict.
+  if (conflict || !Object.prototype.hasOwnProperty.call(row, "employeeCode")) return row;
+  return replacePlannedPersonnelCode(row, code);
+}
+
+/** Canonicalize lookup/local draft data without changing IDs, pictures, notes or other sections. */
+export function normalizePlannedPersonnelCodes<T extends PlannedPersonnelDraft>(draft: T): T {
+  return {
+    ...draft,
+    siteDetails: Object.fromEntries(Object.entries(draft.siteDetails).map(([siteId, details]) => [
+      siteId,
+      {
+        ...details,
+        appearance: details.appearance.map(normalizePersonnelRow),
+        staffing: details.staffing.map(normalizePersonnelRow),
+      },
+    ])),
+  };
+}
+
+/** Do not submit unresolved identities (or clear a local stage as if save had succeeded). */
+export function assertPlannedPersonnelCodes(draft: PlannedPersonnelDraft): void {
+  for (const [siteId, details] of Object.entries(draft.siteDetails)) {
+    for (const row of [...details.staffing, ...details.appearance]) {
+      if (!inspectPersonnelCode(row).conflict) continue;
+      const siteName = draft.sections["2"].find((site) => site.id === siteId)?.text ?? siteId;
+      const name = row.staffName?.trim() || row.text?.trim() || "รายการไม่ระบุชื่อ";
+      throw new Error(`รหัส รปภ. ในข้อมูลเดิมไม่ตรงกัน (${siteName}: ${name}) กรุณาเปิดแก้ไขรายการและค้นหารหัส รปภ. ที่ถูกต้องก่อนบันทึก`);
+    }
+  }
+}
+
 function buildFormDataQuery(params: GetPlannedFormDataParams): string {
   if (!Number.isSafeInteger(params.time_record_id) || params.time_record_id <= 0) {
     throw new Error("ไม่พบ time_record_id ที่ถูกต้องสำหรับโหลดรายงานตามแผน");
@@ -156,6 +223,11 @@ export const workReportPlannedLookupService = {
       throw new Error("ข้อมูลรายงานปัจจุบันหัวข้อ 3-7 ไม่ครบ");
     }
 
-    return result;
+    // Normalize at the API boundary before any old row can be copied into the form.
+    // Keep the A/B discriminated union intact and preserve last_saved unchanged.
+    if (result.case === "A") {
+      return { ...result, report: normalizePlannedPersonnelCodes(result.report) };
+    }
+    return { ...result, report: normalizePlannedPersonnelCodes(result.report) };
   },
 };

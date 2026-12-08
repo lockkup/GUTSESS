@@ -119,6 +119,11 @@ class InspectionSummaryEvent(BaseModel):
     has_planned_report: bool = False
     counted_as_completed: bool = False
 
+    # ผลการโทรล่าสุด และสถานะตรวจสำเร็จผ่านการโทร
+    call_status: int | None = None
+    call_datetime: datetime | None = None
+    completed_by_call: bool = False
+
 
 class InspectionSummaryDay(BaseModel):
     model_config = ConfigDict(
@@ -182,6 +187,12 @@ class InspectionSummaryRow(BaseModel):
     frequency: str
     frequency_source: str
     rule_periods: list[InspectionSummaryRulePeriod] = Field(default_factory=list)
+
+    # กำหนดให้ตรวจด้วยการโทรตาม Rule Set ที่มีผลในเดือนรายงาน
+    requires_call: bool = False
+
+    # มีบันทึกการโทรจริงในเดือนรายงาน
+    has_call_record: bool = False
 
     # จำนวนรายการตามแผน และจำนวนครั้งที่ตรวจสำเร็จ แยกตามกะ
     planned_day_total: int = Field(default=0, ge=0)

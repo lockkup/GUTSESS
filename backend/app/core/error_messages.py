@@ -196,6 +196,17 @@ WORK_REPORT_ITEM_TYPE_CODE_ALREADY_EXISTS_DETAIL: Final[str] = (
 
 
 # =========================================================
+# Work report personnel position
+# =========================================================
+WORK_REPORT_PERSONNEL_POSITION_NOT_FOUND_DETAIL: Final[str] = (
+    "Personnel position not found"
+)
+WORK_REPORT_PERSONNEL_POSITION_NAME_ALREADY_EXISTS_DETAIL: Final[str] = (
+    "Personnel position name already exists"
+)
+
+
+# =========================================================
 # Checkpoint schedule
 # =========================================================
 CHECKPOINT_SCHEDULE_NOT_FOUND_DETAIL: Final[str] = "Checkpoint schedule not found"

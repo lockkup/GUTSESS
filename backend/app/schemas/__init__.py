@@ -258,6 +258,13 @@ from app.schemas.work_report_personnel import (
     WorkReportPersonnelResponse,
     WorkReportPersonnelUpdate,
 )
+from app.schemas.work_report_personnel_position import (
+    WorkReportPersonnelPositionAction,
+    WorkReportPersonnelPositionBase,
+    WorkReportPersonnelPositionCreate,
+    WorkReportPersonnelPositionResponse,
+    WorkReportPersonnelPositionUpdate,
+)
 from app.schemas.work_report_site_access import (
     WorkReportSiteAccessAction,
     WorkReportSiteAccessBase,
@@ -462,6 +469,11 @@ __all__ = [
     "WorkReportPersonnelImagesSave",
     "WorkReportPersonnelResponse",
     "WorkReportPersonnelUpdate",
+    "WorkReportPersonnelPositionAction",
+    "WorkReportPersonnelPositionBase",
+    "WorkReportPersonnelPositionCreate",
+    "WorkReportPersonnelPositionResponse",
+    "WorkReportPersonnelPositionUpdate",
     "WorkReportSiteAccessAction",
     "WorkReportSiteAccessBase",
     "WorkReportSiteAccessCreate",

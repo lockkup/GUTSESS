@@ -40,6 +40,8 @@ export type InspectionSummaryRow = {
   frequencySource?: string;
   inspectionMode?: string | null;
   rulePeriods?: InspectionSummaryRulePeriod[];
+  requiresCall?: boolean;
+  hasCallRecord?: boolean;
 };
 
 type Props = {
@@ -124,6 +126,8 @@ function mapApiRow(item: InspectionSummaryResponse["rows"][number]): InspectionS
     frequencySource: item.frequency_source,
     inspectionMode: item.inspection_mode,
     rulePeriods: item.rule_periods ?? [],
+    requiresCall: item.requires_call,
+    hasCallRecord: item.has_call_record,
     requiredDay: item.planned_day_total,
     requiredNight: item.planned_night_total,
     liabilityAmount: item.liability_amount,
@@ -739,10 +743,22 @@ function getDisplayFrequency(
 }
 
 function getEventShift(event: InspectionSummaryEvent): number {
+  // การตรวจทางโทรศัพท์ใช้ผลัดตามแผน ตรงกับ Backend
+  if (event.completed_by_call) return event.shift_id;
   // ผลตรวจใช้กะจริงเมื่อมีค่า ตรงกับ Backend ที่รวม completed_day/completed_night
   return event.actual_shift_id === 1 || event.actual_shift_id === 2
     ? event.actual_shift_id
     : event.shift_id;
+}
+
+function hasCompletedCall(
+  events: InspectionSummaryEvent[],
+  shift: InspectionShift,
+): boolean {
+  return events.some((event) =>
+    event.status !== "cancelled" && event.shift_id === shift &&
+    event.counted_as_completed && event.completed_by_call,
+  );
 }
 
 function hasCheckin(event: InspectionSummaryEvent): boolean {
@@ -1597,8 +1613,8 @@ function getShiftCellStatus(
   return "missed";
 }
 
-function getShiftCellLabel(status: InspectionCellStatus): string {
-  if (status === "completed") return "ตรวจครบ Check-in/Check-out";
+function getShiftCellLabel(status: InspectionCellStatus, completedByCall = false): string {
+  if (status === "completed") return completedByCall ? "ตรวจแล้ว (โทร)" : "ตรวจครบ Check-in/Check-out";
   if (status === "checkin") return "Check-in แล้ว แต่ยังไม่ครบ Check-out";
   if (status === "scheduled") return "มีแผนตรวจ แต่ยังไม่ถึงวันที่กำหนด";
   if (status === "missed") return "ถึงกำหนดตรวจแล้ว ยังไม่ได้เข้าตรวจ";
@@ -1932,7 +1948,6 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                   onChange={(event: ChangeEvent<HTMLSelectElement>) => updateFilter("field", event.target.value)}
                 >
                   <option value="">โปรดเลือก</option>
-                  <option value="all">ทั้งหมด</option>
                   {departmentOptions.map((option) => (
                     <option key={`department-${option.id}`} value={String(option.id)}>{option.name}</option>
                   ))}
@@ -2157,6 +2172,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                         style={{ whiteSpace: "pre-line" }}
                       >
                         {getDisplayFrequency(item, year - 543, month).replaceAll(" / ", "\n/ ")}
+                        {(item.requiresCall || item.hasCallRecord) ? "\nบันทึกการโทร" : null}
                       </td>
                       <td rowSpan={3} className={styles.centerCell}>{item.requiredDay}</td>
                       <td rowSpan={3} className={styles.centerCell}>{item.requiredNight}</td>
@@ -2195,9 +2211,13 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                           isOverdueBandDay && dayStatus === "missed" ? "overdue" : dayStatus;
                         const displayNightStatus =
                           isOverdueBandDay && nightStatus === "missed" ? "overdue" : nightStatus;
+                        const dayCompletedByCall = displayDayStatus === "completed" &&
+                          hasCompletedCall(dayPlannedEvents, 1);
+                        const nightCompletedByCall = displayNightStatus === "completed" &&
+                          hasCompletedCall(dayPlannedEvents, 2);
                         const statuses = [
-                          { shift: "D", status: displayDayStatus },
-                          { shift: "N", status: displayNightStatus },
+                          { shift: "D", status: displayDayStatus, completedByCall: dayCompletedByCall },
+                          { shift: "N", status: displayNightStatus, completedByCall: nightCompletedByCall },
                         ].filter((mark) => mark.status !== null);
                         // SPLIT_MONTH / FLEXIBLE_MONTHLY: หากวันเดียวกันมีผลตรวจเขียวในกะหนึ่ง
                         // แสดง D และ N ทั้งคู่แบบเศษส่วน แม้อีกกะจะเป็นแดงอ่อน
@@ -2211,7 +2231,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                           ?.filter((event) => event.planned_date === dayISO && event.has_planned_report)
                           .map((event) => event.document_no || `#${event.work_report_id}`)
                           .join(", ");
-                        const detail = `วันที่ ${day}: แผน กลางวัน ${entry?.planned_day ?? 0} คืน ${entry?.planned_night ?? 0}; ตรวจสำเร็จ กลางวัน ${entry?.completed_day ?? 0} คืน ${entry?.completed_night ?? 0}; D ${getShiftCellLabel(displayDayStatus)}; N ${getShiftCellLabel(displayNightStatus)}${documents ? `; รายงานตามแผน ${documents}` : ""}`;
+                        const detail = `วันที่ ${day}: แผน กลางวัน ${entry?.planned_day ?? 0} คืน ${entry?.planned_night ?? 0}; ตรวจสำเร็จ กลางวัน ${entry?.completed_day ?? 0} คืน ${entry?.completed_night ?? 0}; D ${getShiftCellLabel(displayDayStatus, dayCompletedByCall)}; N ${getShiftCellLabel(displayNightStatus, nightCompletedByCall)}${documents ? `; รายงานตามแผน ${documents}` : ""}`;
                         return (
                           <td key={day}
                             className={`${styles.dayCell} ${day > daysInMonth ? styles.disabledDayCell : ""}`}
@@ -2225,7 +2245,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                                 className={styles.shiftMarks}
                                 style={statuses.length === 2 ? { flexDirection: "column" } : undefined}
                               >
-                                {statuses.map(({ shift, status }, index) => (
+                                {statuses.map(({ shift, status, completedByCall }, index) => (
                                   <Fragment key={shift}>
                                     {/* เมื่อมีทั้ง D และ N แสดงแบบเศษส่วน: D อยู่เหนือเส้น / N อยู่ใต้เส้น */}
                                     {index > 0 && (
@@ -2245,7 +2265,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                                         status === "checkin" ? styles.shiftCheckin :
                                         status === "overdue" ? styles.shiftOverdue :
                                         status === "missed" ? styles.shiftMissed : ""
-                                      }`}
+                                      }${completedByCall ? ` ${styles.shiftCallMark}` : ""}`}
                                       style={{
                                         ...(status === "scheduled" ? {
                                           backgroundColor: "#E5E7EB",
@@ -2261,6 +2281,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                                     >
                                       {isFreeDateRangeDay && (status === "missed" || status === "overdue") &&
                                         !showOtherShiftWithEntered ? null : shift}
+                                      {completedByCall && <span className={styles.shiftCallLabel}>(โทร)</span>}
                                     </span>
                                   </Fragment>
                                 ))}
@@ -2349,6 +2370,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
             <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 18px", alignItems: "center" }}>
               {([
                 { status: "completed", color: "เขียวเข้ม", label: "ตรวจเรียบร้อย เข้างาน-ออกงาน" },
+                { status: "completedCall", color: "เขียวเข้ม", label: "ตรวจแล้ว (โทร)" },
                 { status: "checkin", color: "เขียวอ่อน", label: "เข้างาน แล้ว ยังไม่ ออกงาน (ผู้บังคับบัญชาตรวจสอบเหตุผลที่ไม่ลงเวลา)" },
                 { status: "missed", color: "แดงอ่อน", label: "รอบแรกที่ขาด ยังไม่ตรวจตามแผน" },
                 { status: "overdue", color: "แดงเข้ม", label: "ขาดตรวจต่อเนื่อง เลยกำหนดตามรอบ" },
@@ -2359,11 +2381,11 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                     <span
                       key={shift}
                       className={`${styles.shiftMark} ${
-                        status === "completed" ? styles.shiftCompleted :
+                        status === "completed" || status === "completedCall" ? styles.shiftCompleted :
                         status === "checkin" ? styles.shiftCheckin :
                         status === "missed" ? styles.shiftMissed :
                         status === "overdue" ? styles.shiftOverdue : ""
-                      }`}
+                      }${status === "completedCall" ? ` ${styles.shiftCallMark}` : ""}`}
                       style={{
                         display: "inline-flex",
                         justifyContent: "center",
@@ -2374,6 +2396,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                       }}
                     >
                       {shift}
+                      {status === "completedCall" && <span className={styles.shiftCallLabel}>(โทร)</span>}
                     </span>
                   ))}
                   <span style={{ color: "#000000" }}>{color} = {label}</span>

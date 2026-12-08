@@ -51,6 +51,9 @@ from .work_report_plan_item import (
 from .work_report_personnel import (
     router as work_report_personnel_router,
 )
+from .work_report_personnel_position import (
+    router as work_report_personnel_position_router,
+)
 from .work_report_site_access import (
     router as work_report_site_access_router,
 )
@@ -278,6 +281,12 @@ api_router.include_router(
     work_report_personnel_router,
     prefix="/work-report-personnel",
     tags=["work_report_personnel"],
+)
+
+api_router.include_router(
+    work_report_personnel_position_router,
+    prefix="/work-report-personnel-positions",
+    tags=["work_report_personnel_positions"],
 )
 
 api_router.include_router(

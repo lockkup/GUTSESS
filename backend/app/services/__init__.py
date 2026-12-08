@@ -48,6 +48,7 @@ from .work_report_purpose_selection import WorkReportPurposeSelectionService
 
 from .work_report_plan_item import WorkReportPlanItemService
 from .work_report_personnel import WorkReportPersonnelService
+from .work_report_personnel_position import WorkReportPersonnelPositionService
 from .work_report_site_access import WorkReportSiteAccessService
 from .work_report_planned_lookup import WorkReportPlannedLookupService
 
@@ -99,6 +100,7 @@ __all__ = [
 
     "WorkReportPlanItemService",
     "WorkReportPersonnelService",
+    "WorkReportPersonnelPositionService",
     "WorkReportSiteAccessService",
     "WorkReportPlannedLookupService",
 ]

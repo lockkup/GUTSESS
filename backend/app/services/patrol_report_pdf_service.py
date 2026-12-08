@@ -2166,6 +2166,10 @@ class PatrolReportPdfService:
         def has_column(name: str) -> bool:
             return name.lower() in available_columns
 
+        # Exclude cancelled planned assignments without hiding historical visits.
+        if has_column("assignment_status"):
+            where_parts.append("COALESCE(`assignment_status`, '') <> 'cancelled'")
+
         cross_day_columns = {
             "assignment_id",
             "parent_assignment_id",

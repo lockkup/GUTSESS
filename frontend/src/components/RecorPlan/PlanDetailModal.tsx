@@ -6,7 +6,7 @@ import PlannedReportValidationModal from "./PlannedValidationModal";
 import { guardsService } from "@/services/guards.service";
 import styles from "./PlanDetailModal.module.css";
 
-const isSixDigitEmployeeCode = (code: string): boolean => /^[0-9]{6}$/.test(code);
+const isSixDigitPersonnelCode = (code: string): boolean => /^[0-9]{6}$/.test(code);
 
 /** กลุ่มรายละเอียดภายในจุดรักษาการณ์ของ RecorPlan */
 
@@ -18,7 +18,7 @@ export type PlanDetailModalValue = {
   detail: string;
   staffName: string;
   /** รหัสพนักงานในรายการกำลังพล */
-  employeeCode: string;
+  personnelCode: string;
   /** การแต่งกายที่ไม่ถูกระเบียบ (แยกจากหมายเหตุ) */
   appearanceIssue: string;
   namePrefix?: string;
@@ -56,7 +56,7 @@ export type PlanDetailModalProps = {
   maxLength?: number;
   onClose: () => void;
   /** คง prop เดิมเพื่อความเข้ากันได้; การค้นหาใน Modal นี้อ่านจาก guards โดยตรง */
-  onSearchEmployee?: (employeeCode: string) => Promise<PlanEmployeeSearchResult | null>;
+  onSearchEmployee?: (personnelCode: string) => Promise<PlanEmployeeSearchResult | null>;
   /** ส่งค่ากลับหน้าหลักให้เป็นผู้จัดการ state และบันทึกผ่าน API */
   onSave: (value: PlanDetailModalValue) => void | Promise<void>;
 };
@@ -90,22 +90,24 @@ export default function PlanDetailModal({
   const initialStaffName = initialValue?.staffName ?? "";
   const initialNamePrefix = initialValue?.namePrefix ?? "";
   const initialPosition = initialValue?.position ?? "";
-  const initialEmployeeCode = (initialValue?.employeeCode ?? "").replace(/[^0-9]/g, "").slice(0, 6);
+  const initialCode = initialValue?.personnelCode?.trim() ?? "";
+  // ไม่ตัดรหัสเดิมที่ผิดรูปแบบให้กลายเป็นรหัสของคนอื่นโดยอัตโนมัติ
+  const initialPersonnelCode = isSixDigitPersonnelCode(initialCode) ? initialCode : "";
   const initialAppearanceIssue = initialValue?.appearanceIssue ?? "";
   const [detail, setDetail] = useState(initialDetail);
   const [staffName, setStaffName] = useState(initialStaffName);
   const [namePrefix, setNamePrefix] = useState(initialNamePrefix);
   const [position, setPosition] = useState(initialPosition);
-  const [employeeCode, setEmployeeCode] = useState(initialEmployeeCode);
+  const [personnelCode, setPersonnelCode] = useState(initialPersonnelCode);
   const [appearanceIssue, setAppearanceIssue] = useState(initialAppearanceIssue);
   const [searchingEmployee, setSearchingEmployee] = useState(false);
   const [searchMessage, setSearchMessage] = useState("");
-  const [notFoundEmployeeCode, setNotFoundEmployeeCode] = useState("");
+  const [notFoundPersonnelCode, setNotFoundPersonnelCode] = useState("");
   const [employeeAlert, setEmployeeAlert] = useState("");
 
   // รายการเดิมที่มีรหัสและชื่อแล้ว ยังแก้ไขรายละเอียดอื่นได้โดยไม่ทำข้อมูลเดิมหาย
-  const [verifiedEmployeeCode, setVerifiedEmployeeCode] = useState(
-    editing && initialEmployeeCode.trim() && initialStaffName.trim() ? initialEmployeeCode.trim() : "",
+  const [verifiedPersonnelCode, setVerifiedPersonnelCode] = useState(
+    editing && initialPersonnelCode.trim() && initialStaffName.trim() ? initialPersonnelCode.trim() : "",
   );
 
   // ป้องกันผลค้นหาเก่ากลับมาทับข้อมูลหลังผู้ใช้เปลี่ยนรหัสหรือปิดฟอร์ม
@@ -115,7 +117,7 @@ export default function PlanDetailModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
-  const employeeCodeInputRef = useRef<HTMLInputElement>(null);
+  const personnelCodeInputRef = useRef<HTMLInputElement>(null);
   const detailInputRef = useRef<HTMLTextAreaElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
@@ -144,20 +146,20 @@ export default function PlanDetailModal({
     setStaffName(initialStaffName);
     setNamePrefix(initialNamePrefix);
     setPosition(initialPosition);
-    setEmployeeCode(initialEmployeeCode);
+    setPersonnelCode(initialPersonnelCode);
     setAppearanceIssue(initialAppearanceIssue);
     setSearchingEmployee(false);
     setSearchMessage("");
-    setNotFoundEmployeeCode("");
+    setNotFoundPersonnelCode("");
     setEmployeeAlert("");
-    setVerifiedEmployeeCode(
-      editing && initialEmployeeCode.trim() && initialStaffName.trim() ? initialEmployeeCode.trim() : "",
+    setVerifiedPersonnelCode(
+      editing && initialPersonnelCode.trim() && initialStaffName.trim() ? initialPersonnelCode.trim() : "",
     );
     setImageDataUrl(null); // เริ่มโดยยังไม่มีรูปใหม่; รูปเดิมแสดงจาก initialValue โดยไม่แก้ไข
     setError("");
     setSaving(false);
     setCameraOpen(false);
-  }, [open, detailType, editing, initialDetail, initialStaffName, initialNamePrefix, initialPosition, initialEmployeeCode, initialAppearanceIssue]);
+  }, [open, detailType, editing, initialDetail, initialStaffName, initialNamePrefix, initialPosition, initialPersonnelCode, initialAppearanceIssue]);
   useEffect(() => {
     if (!open) return;
     previouslyFocusedRef.current =
@@ -173,7 +175,7 @@ export default function PlanDetailModal({
   }, [open]);
   useEffect(() => {
     if (open && !cameraOpen) {
-      (isStaffing ? employeeCodeInputRef.current : detailInputRef.current)?.focus();
+      (isStaffing ? personnelCodeInputRef.current : detailInputRef.current)?.focus();
     }
   }, [open, cameraOpen, detailType]);
   useEffect(() => {
@@ -198,20 +200,20 @@ export default function PlanDetailModal({
     : undefined;
   const noteSectionTitle = isNote ? title.replace(/^[2-6]\s*\.\s*/, "") : "";
   const compactModal = isAppearance || isNote;
-  async function handleEmployeeSearch() {
-    const code = employeeCode.trim();
+  async function handlePersonnelSearch() {
+    const code = personnelCode.trim();
     // รหัส 1–5 หลัก: แจ้งเตือนด้วย Modal เดิม ไม่เรียก Backend
-    if (!isSixDigitEmployeeCode(code)) {
+    if (!isSixDigitPersonnelCode(code)) {
       if (code.length >= 1 && code.length <= 5) {
         setEmployeeAlert("กรุณาระบุรหัสพนักงาน 6 หลัก");
       } else {
-        employeeCodeInputRef.current?.focus();
+        personnelCodeInputRef.current?.focus();
       }
       return;
     }
     const requestId = ++searchRequestIdRef.current;
-    setVerifiedEmployeeCode("");
-    setNotFoundEmployeeCode("");
+    setVerifiedPersonnelCode("");
+    setNotFoundPersonnelCode("");
     setStaffName("");
     setNamePrefix("");
     setPosition("");
@@ -223,14 +225,14 @@ export default function PlanDetailModal({
       const guard = await guardsService.getGuardById(code);
       if (requestId !== searchRequestIdRef.current) return;
       if (!guard?.full_name?.trim()) {
-        setNotFoundEmployeeCode(code);
+        setNotFoundPersonnelCode(code);
         setEmployeeAlert("ไม่พบข้อมูลพนักงาน");
         return;
       }
       setStaffName(guard.full_name.trim());
       setNamePrefix(guard.name_prefix?.trim() ?? "");
       setPosition(guard.position_name?.trim() ?? "");
-      setVerifiedEmployeeCode(code);
+      setVerifiedPersonnelCode(code);
     } catch (searchError) {
       if (requestId !== searchRequestIdRef.current) return;
       // 404 ของข้อมูลพนักงานถูกแปลงเป็น null ใน guardsService แล้ว;
@@ -272,12 +274,12 @@ export default function PlanDetailModal({
     const cleanDetail = detail.trim();
     const cleanStaffName = staffName.trim();
     const cleanPosition = position.trim();
-    if (isStaffing && !isSixDigitEmployeeCode(employeeCode)) {
-      employeeCodeInputRef.current?.focus();
+    if (isStaffing && !isSixDigitPersonnelCode(personnelCode)) {
+      personnelCodeInputRef.current?.focus();
       return;
     }
-    if (isStaffing && (verifiedEmployeeCode !== employeeCode.trim() || !cleanStaffName)) {
-      setEmployeeAlert(notFoundEmployeeCode === employeeCode.trim()
+    if (isStaffing && (verifiedPersonnelCode !== personnelCode.trim() || !cleanStaffName)) {
+      setEmployeeAlert(notFoundPersonnelCode === personnelCode.trim()
         ? "ไม่พบข้อมูลพนักงาน"
         : "กรุณาค้นหาข้อมูลพนักงานก่อนบันทึก");
       return;
@@ -297,7 +299,7 @@ export default function PlanDetailModal({
       await onSave({
         detail: cleanDetail,
         staffName: isStaffing ? cleanStaffName : "",
-        employeeCode: isStaffing ? employeeCode.trim() : "",
+        personnelCode: isStaffing ? personnelCode.trim() : "",
         appearanceIssue: isStaffing ? appearanceIssue.trim() : "",
         namePrefix: isStaffing ? namePrefix : "",
         position: isStaffing ? cleanPosition : "",
@@ -370,20 +372,20 @@ export default function PlanDetailModal({
                   </label>
                   <div className={styles.employeeSearchRow}>
                     <input
-                      ref={employeeCodeInputRef}
+                      ref={personnelCodeInputRef}
                       id={`${titleId}-employee-code`}
                       className={styles.input}
                       type="text"
                       inputMode="numeric"
-                      value={employeeCode}
+                      value={personnelCode}
                       maxLength={6}
                       disabled={busy}
                       autoComplete="off"
                       onChange={(event) => {
                         searchRequestIdRef.current += 1;
-                        setEmployeeCode(event.target.value.replace(/[^0-9]/g, "").slice(0, 6));
-                        setVerifiedEmployeeCode("");
-                        setNotFoundEmployeeCode("");
+                        setPersonnelCode(event.target.value.replace(/[^0-9]/g, "").slice(0, 6));
+                        setVerifiedPersonnelCode("");
+                        setNotFoundPersonnelCode("");
                         setStaffName("");
                         setNamePrefix("");
                         setPosition("");
@@ -394,7 +396,7 @@ export default function PlanDetailModal({
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();
-                          void handleEmployeeSearch();
+                          void handlePersonnelSearch();
                         }
                       }}
                     />
@@ -402,7 +404,7 @@ export default function PlanDetailModal({
                       type="button"
                       className={styles.employeeSearchButton}
                       disabled={busy || searchingEmployee}
-                      onClick={() => void handleEmployeeSearch()}
+                      onClick={() => void handlePersonnelSearch()}
                     >
                       {searchingEmployee ? "กำลังค้นหา..." : "ค้นหา"}
                     </button>

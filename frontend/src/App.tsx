@@ -34,7 +34,11 @@ import { useStore, type AuthEmployee } from "./store/store";
 import { timeRecordService } from "./services/timeRecord.service";
 import { workReportService } from "./services/workReport.service";
 import type { PlannedWorkReportDraftPatch } from "./services/workReport.service";
-import { workReportPlannedLookupService } from "./services/workReportPlannedLookup.service";
+import {
+  workReportPlannedLookupService,
+  normalizePlannedPersonnelCodes,
+  assertPlannedPersonnelCodes,
+} from "./services/workReportPlannedLookup.service";
 import { getAttendanceLocationSetting } from "./services/appSetting.service";
 import { verifyCheckpointLocation } from "./services/checkpointLocationService";
 import { getDailyCheckpointAssignments } from "./services/checkpointAssignmentService";
@@ -734,7 +738,11 @@ async function writePlannedStage(
             key,
             revision: expectedRevision + 1,
             stagedSiteIds: Array.from(new Set([...(current?.stagedSiteIds ?? []), siteId])),
-            draft: mergeSiteIntoLocalStage(current?.draft ?? null, draft, siteId),
+            draft: mergeSiteIntoLocalStage(
+              current ? normalizePlannedPersonnelCodes(current.draft) : null,
+              draft,
+              siteId,
+            ),
           };
           store.put(next);
         } catch (error) {
@@ -2278,7 +2286,7 @@ export default function App() {
         !Number.isSafeInteger(local.revision) || local.revision < 1)) {
       throw new Error("ข้อมูลแบบร่างในเครื่องไม่ตรงกับผลัดปัจจุบัน");
     }
-    return local;
+    return local ? { ...local, draft: normalizePlannedPersonnelCodes(local.draft) } : null;
   }
 
   /** เก็บเฉพาะป้อมที่กด Stage Save ลง IndexedDB โดยไม่บันทึกรายงานหลัก. */
@@ -2319,6 +2327,9 @@ export default function App() {
     if (!draft.guardDutyShift) {
       throw new Error("กรุณาเลือกผลัด รปภ. ก่อนบันทึกรายงาน");
     }
+
+    // ห้ามส่งรหัสกำลังพลที่ขัดแย้งกันจากแบบร่างเดิม และห้ามล้าง Stage หากยังไม่ยืนยันรหัส
+    assertPlannedPersonnelCodes(draft);
 
     // ถ้ารายงานหลักไม่มีรายการเปลี่ยน ก็ล้างเฉพาะ Stage ที่เคยเก็บในเครื่อง.
     // การล้างนี้เกิดหลังผู้ใช้กดบันทึกหลักแล้วเท่านั้น ไม่ใช่ตอนบันทึกแต่ละป้อม.

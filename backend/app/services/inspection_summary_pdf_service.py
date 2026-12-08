@@ -111,6 +111,9 @@ def _has_checkin(event: InspectionSummaryEvent) -> bool:
 
 
 def _event_shift(event: InspectionSummaryEvent) -> int:
+    # Phone inspections use the planned shift, as in the Backend and web table.
+    if event.completed_by_call:
+        return event.shift_id
     return event.actual_shift_id if event.actual_shift_id in SHIFTS else event.shift_id
 
 
@@ -394,7 +397,14 @@ class _RowLogic:
             marks = [(s, 'overdue' if band and st == 'missed' else st)
                      for s, st in zip(SHIFTS, statuses) if st is not None]
             show_other = mode in ('SPLIT_MONTH', 'FLEXIBLE_MONTHLY') and len(marks) == 2 and any(st in ('completed', 'checkin') for _, st in marks)
-            cells.append((band, [(st, ('D' if s == 1 else 'N') if not (mode in FREE and st in ('missed', 'overdue') and not show_other) else '') for s, st in marks]))
+            labels = []
+            for s, st in marks:
+                label = ('D' if s == 1 else 'N') if not (mode in FREE and st in ('missed', 'overdue') and not show_other) else ''
+                if st == 'completed' and any(e.counted_as_completed and e.completed_by_call
+                                             for e in self.result_events(d, s)):
+                    label += '\n(โทร)'
+                labels.append((st, label))
+            cells.append((band, labels))
         return cells, self.row.completed_total + checkins
 
     def frequency_shifts(self, mode, lo, hi):
@@ -536,6 +546,11 @@ class _RowLogic:
         return '\n'.join(reversed(blocks))
 
     def frequency(self):
+        # Append once after all mode-specific and Rule Set history formatting.
+        result = self._frequency_text()
+        return f'{result}\nบันทึกการโทร' if (self.row.requires_call or self.row.has_call_record) else result
+
+    def _frequency_text(self):
         history = self.history_frequency()
         if history is not None:
             return history.replace(' / ', '\n/ ')
@@ -722,6 +737,11 @@ class InspectionSummaryPdfService:
         lh = max(3.3 * mm, cls._measure([liability], note_width) + 2 * cls.PAD)
         left_height = max(cls._measure(p, width) for p, width in zip(left, w)) + 2 * cls.PAD
         main = max(6.0 * mm, left_height - ah - lh)
+        # Two stacked shifts need enough room for D/N and (โทร) without
+        # changing the date column widths or the height of other rows.
+        if any(len(marks) == 2 and any('\n' in label for _, label in marks)
+               for _, marks in cells):
+            main = max(main, 9.0 * mm)
         return _PreparedRow(left, cells, total, agreement, liability, main, ah, lh)
 
     @classmethod
@@ -738,6 +758,24 @@ class InspectionSummaryPdfService:
         c.setFont(cls.FONT_BOLD_NAME if bold else cls.FONT_REGULAR_NAME, size)
         c.setFillColor(color or cls.TEXT)
         c.drawCentredString(x + w / 2, y + (h - size) / 2 + size * .17, str(text))
+
+    @classmethod
+    def _draw_shift_label(cls, c, label, x, y, w, h, *, size, color):
+        if '\n' not in label:
+            cls._center(c, label, x, y, w, h, size=size, bold=True, color=color)
+            return
+        shift, call = label.split('\n', 1)
+        call_size = min(5.2, size * .85)
+        # Fit the Thai label inside the existing cell, including small legend boxes.
+        text_width = pdfmetrics.stringWidth(call, cls.FONT_BOLD_NAME, call_size)
+        if text_width > w - 1.0:
+            call_size *= (w - 1.0) / text_width
+        upper, lower = size * 1.12, call_size * 1.25
+        scale = min(1.0, (h - 1.0) / (upper + lower))
+        size, call_size, upper, lower = (v * scale for v in (size, call_size, upper, lower))
+        bottom = y + (h - upper - lower) / 2
+        cls._center(c, shift, x, bottom + lower, w, upper, size=size, bold=True, color=color)
+        cls._center(c, call, x, bottom, w, lower, size=call_size, bold=True, color=color)
 
     @classmethod
     def _draw_paragraphs(cls, c, ps, x, y, w, h, *, center=False):
@@ -820,7 +858,7 @@ class InspectionSummaryPdfService:
                     bg, fg = PALETTE[state]
                     cls._rect(c, x, my, w, mh, colors.HexColor(bg))
                     if label:
-                        cls._center(c, label, x, my, w, mh, size=cls.FONT_SIZE_SHIFT if len(marks) == 1 else 5.7, bold=True, color=colors.HexColor(fg))
+                        cls._draw_shift_label(c, label, x, my, w, mh, size=cls.FONT_SIZE_SHIFT if len(marks) == 1 else 5.7, color=colors.HexColor(fg))
                     if idx:
                         c.setStrokeColor(colors.HexColor('#111827')); c.setLineWidth(.45)
                         c.line(x, my + mh, x + w, my + mh)
@@ -841,6 +879,7 @@ class InspectionSummaryPdfService:
         c.setFont(cls.FONT_BOLD_NAME, 6.2); c.setFillColor(cls.TEXT)
         c.drawString(x, 15.7 * mm, 'รหัสกะ: D = กลางวัน | N = กลางคืน')
         legend = [('completed', 'เขียวเข้ม = ตรวจเรียบร้อย เข้างาน-ออกงาน'),
+                  ('completed_call', 'เขียวเข้ม = ตรวจแล้ว (โทร)'),
                   ('checkin', 'เขียวอ่อน = เข้างาน แล้ว ยังไม่ ออกงาน (ผู้บังคับบัญชาตรวจสอบเหตุผลที่ไม่ลงเวลา)'),
                   ('missed', 'แดงอ่อน = รอบแรกที่ขาด ยังไม่ตรวจตามแผน'),
                   ('overdue', 'แดงเข้ม = ขาดตรวจต่อเนื่อง เลยกำหนดตามรอบ'),
@@ -849,16 +888,21 @@ class InspectionSummaryPdfService:
         y = 11.7 * mm
         c.setFont(cls.FONT_REGULAR_NAME, 5.8)
         for state, label in legend:
-            length = pdfmetrics.stringWidth(label, cls.FONT_REGULAR_NAME, 5.8) + 28
+            is_call = state == 'completed_call'
+            box_w, box_h = (15, 11.5) if is_call else (8, 8)
+            text_offset = 2 * (box_w + 1) + 2
+            length = pdfmetrics.stringWidth(label, cls.FONT_REGULAR_NAME, 5.8) + text_offset + 8
             if x + length > cls.PAGE_WIDTH - cls.MARGIN:
                 x = cls.MARGIN; y -= 3.4 * mm
-            bg, fg = PALETTE[state]
+            bg, fg = PALETTE['completed' if is_call else state]
             for idx, s in enumerate(('D', 'N')):
-                xx = x + idx * 9
-                cls._rect(c, xx, y - 2, 8, 8, colors.HexColor(bg))
-                cls._center(c, s, xx, y - 2, 8, 8, size=5.5, bold=True, color=colors.HexColor(fg))
+                xx = x + idx * (box_w + 1)
+                yy = y - 3.5 if is_call else y - 2
+                cls._rect(c, xx, yy, box_w, box_h, colors.HexColor(bg))
+                cls._draw_shift_label(c, s + '\n(โทร)' if is_call else s, xx, yy, box_w, box_h,
+                                      size=5.5, color=colors.HexColor(fg))
             c.setFont(cls.FONT_REGULAR_NAME, 5.8); c.setFillColor(cls.TEXT)
-            c.drawString(x + 20, y, label)
+            c.drawString(x + text_offset, y, label)
             x += length
         c.setFont(cls.FONT_REGULAR_NAME, 6); c.setFillColor(cls.TEXT)
         c.drawString(cls.MARGIN, 4.5 * mm, 'ไม่มีแผน = ช่องว่าง')

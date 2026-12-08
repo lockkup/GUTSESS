@@ -20,6 +20,7 @@ from app.core.orm import Base
 
 if TYPE_CHECKING:
     from app.models.work_report import WorkReport
+    from app.models.work_report_personnel_position import WorkReportPersonnelPosition
 
 
 class WorkReportPlanItem(Base):
@@ -39,6 +40,10 @@ class WorkReportPlanItem(Base):
         Index(
             "idx_work_report_plan_item_updated_by",
             "updated_by",
+        ),
+        Index(
+            "idx_work_report_plan_item_position",
+            "personnel_position_id",
         ),
         CheckConstraint(
             "absent_personnel <= total_personnel",
@@ -92,6 +97,17 @@ class WorkReportPlanItem(Base):
     section_item: Mapped[str] = mapped_column(
         String(DBConstants.WORK_REPORT_PLAN_SECTION_ITEM_LENGTH),
         nullable=False,
+    )
+
+    personnel_position_id: Mapped[int | None] = mapped_column(
+        INTEGER,
+        ForeignKey(
+            "work_report_personnel_position.personnel_position_id",
+            name="fk_work_report_plan_item_position",
+            ondelete="RESTRICT",
+            onupdate="RESTRICT",
+        ),
+        nullable=True,
     )
 
     total_personnel: Mapped[int | None] = mapped_column(
@@ -183,4 +199,9 @@ class WorkReportPlanItem(Base):
 
     work_report: Mapped["WorkReport"] = relationship(
         "WorkReport",
+    )
+
+    personnel_position: Mapped["WorkReportPersonnelPosition | None"] = relationship(
+        "WorkReportPersonnelPosition",
+        back_populates="work_report_plan_items",
     )

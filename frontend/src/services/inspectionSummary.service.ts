@@ -75,6 +75,9 @@ export type InspectionSummaryEvent = {
   has_checkin_checkout: boolean;
   has_planned_report: boolean;
   counted_as_completed: boolean;
+  call_status: number | null;
+  call_datetime: string | null;
+  completed_by_call: boolean;
 };
 
 export type InspectionSummaryDay = {
@@ -115,6 +118,8 @@ export type InspectionSummaryApiRow = {
   completed_day_total: number;
   completed_night_total: number;
   completed_total: number;
+  requires_call: boolean;
+  has_call_record: boolean;
 
   days: InspectionSummaryDay[];
   events: InspectionSummaryEvent[];

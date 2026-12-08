@@ -31,6 +31,7 @@ from app.models.work_report import WorkReport
 from app.models.work_report_detail import WorkReportDetail
 from app.models.work_report_item import WorkReportItem
 from app.models.work_report_personnel import WorkReportPersonnel
+from app.models.work_report_personnel_position import WorkReportPersonnelPosition
 from app.models.work_report_plan_item import WorkReportPlanItem
 from app.models.work_report_purpose import WorkReportPurpose
 from app.models.work_report_purpose_selection import WorkReportPurposeSelection
@@ -1136,6 +1137,55 @@ class WorkReportService:
         return item
 
     @staticmethod
+    def _resolve_headcount_position(
+        db: Session,
+        existing_row: WorkReportPlanItem | None,
+        personnel_position_id: int | None,
+        position_name: str,
+    ) -> tuple[int | None, str]:
+        # Keep the saved FK and name for existing linked rows, even if the
+        # master has since been renamed or deactivated. Older clients may
+        # omit the FK or send null; do not silently unlink a saved position.
+        if existing_row is not None and existing_row.personnel_position_id is not None:
+            saved_position_id = existing_row.personnel_position_id
+            if personnel_position_id is None or personnel_position_id == saved_position_id:
+                if position_name.strip() != existing_row.section_item.strip():
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Saved personnel position name changed; reload before saving",
+                    )
+                return saved_position_id, existing_row.section_item
+
+        # Legacy manual rows remain supported without a master reference.
+        if personnel_position_id is None:
+            return None, position_name
+
+        position = db.scalar(
+            select(WorkReportPersonnelPosition)
+            .where(
+                WorkReportPersonnelPosition.personnel_position_id == personnel_position_id,
+                WorkReportPersonnelPosition.is_active.is_(True),
+                WorkReportPersonnelPosition.mark_flag.is_(False),
+            )
+            .with_for_update()
+        )
+        if position is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Personnel position not found or inactive",
+            )
+
+        # The frontend checks the saved name against the submitted name.
+        # Reject a stale selection before committing instead of silently
+        # renaming it and causing a post-save reconciliation error.
+        if position_name.strip() != position.position_name.strip():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Personnel position name changed; reload before saving",
+            )
+        return position.personnel_position_id, position.position_name
+
+    @staticmethod
     def _save_headcounts(
         db: Session,
         report: WorkReport,
@@ -1145,22 +1195,62 @@ class WorkReportService:
         headcounts = payload.headcounts
         if headcounts is None:
             raise ValueError("headcounts must be supplied when saving section 1")
-        # Rows belong to this report, not to a shared security-position master.
-        # Their submitted order determines section 1's sequence (1.1, 1.2...).
-        # Existing numeric IDs are retained; new temporary IDs create new rows.
-        for sequence_no, row in enumerate(headcounts, start=1):
+
+        # Both PUT and PATCH replace section 1 as a complete snapshot. Check
+        # the submitted rows together, not the old rows temporarily marked
+        # deleted by the caller to free their active sequence numbers.
+        seen_position_ids: set[int] = set()
+        seen_names: dict[str, list[tuple[int | None, bool]]] = {}
+        resolved_rows = []
+        for row in headcounts:
             existing_row = WorkReportService._active_row(row.id, 1, existing)
-            WorkReportService._set_item(
+            position_id, position_name = WorkReportService._resolve_headcount_position(
+                db, existing_row, row.personnel_position_id, row.position
+            )
+            if position_id is not None and position_id in seen_position_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Personnel position already exists in this report section",
+                )
+
+            # Preserve unchanged historical rows, including legacy manual
+            # duplicates, but prevent new master/legacy name collisions.
+            unchanged = (
+                existing_row is not None
+                and position_id == existing_row.personnel_position_id
+                and position_name == existing_row.section_item
+            )
+            name_key = position_name.strip().casefold()
+            previous_names = seen_names.setdefault(name_key, [])
+            if any(
+                (position_id is not None or previous_id is not None)
+                and not (unchanged and previous_unchanged)
+                for previous_id, previous_unchanged in previous_names
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Personnel position already exists in this report section",
+                )
+            previous_names.append((position_id, unchanged))
+            if position_id is not None:
+                seen_position_ids.add(position_id)
+            resolved_rows.append((row, existing_row, position_id, position_name))
+
+        # Existing numeric IDs are retained; temporary IDs create new rows.
+        for sequence_no, resolved in enumerate(resolved_rows, start=1):
+            row, existing_row, position_id, position_name = resolved
+            item = WorkReportService._set_item(
                 db, report, existing_row,
                 section_no=1,
                 sequence_no=sequence_no,
-                section_item=row.position,
+                section_item=position_name,
                 item_note=None,
                 updated_by=payload.updated_by,
                 total_personnel=row.total,
                 absent_personnel=row.absent,
                 unit=row.unit,
             )
+            item.personnel_position_id = position_id
 
     @staticmethod
     def _save_sections(

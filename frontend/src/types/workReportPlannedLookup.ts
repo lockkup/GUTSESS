@@ -21,7 +21,7 @@ export type PlannedReportRow = {
   text: string;
   detail?: string;
   staffName?: string;
-  employeeCode?: string;
+  personnelCode?: string;
   appearanceIssue?: string;
   namePrefix?: string;
   position?: string;
@@ -32,6 +32,7 @@ export type PlannedHeadcountRow = {
   /** Current item ID, template ID, or new unsaved row ID. */
   id: string;
   position: string;
+  personnel_position_id?: number | null;
   total: number;
   absent: number;
   unit?: string;

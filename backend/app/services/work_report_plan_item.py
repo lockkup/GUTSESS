@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -10,6 +10,7 @@ from app.core.constants import DBConstants
 from app.models.employees import Employees
 from app.models.work_report import WorkReport
 from app.models.work_report_plan_item import WorkReportPlanItem
+from app.models.work_report_personnel_position import WorkReportPersonnelPosition
 from app.schemas.work_report_plan_item import (
     WorkReportPlanItemCreate,
     WorkReportPlanItemUpdate,
@@ -201,6 +202,91 @@ class WorkReportPlanItemService:
             )
 
     # ============================================================
+    # Personnel position validation (section 1 only)
+    # ============================================================
+
+    @staticmethod
+    def _validate_personnel_position_section(
+        section_no: int,
+        personnel_position_id: int | None,
+    ) -> None:
+        if personnel_position_id is not None and section_no != 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="personnel_position_id is only allowed for section_no = 1",
+            )
+
+    @staticmethod
+    def _get_active_personnel_position(
+        db: Session,
+        personnel_position_id: int,
+    ) -> WorkReportPersonnelPosition:
+        position = db.scalar(
+            select(WorkReportPersonnelPosition).where(
+                WorkReportPersonnelPosition.personnel_position_id
+                == personnel_position_id,
+                WorkReportPersonnelPosition.is_active.is_(True),
+                WorkReportPersonnelPosition.mark_flag.is_(False),
+            )
+        )
+
+        if position is None:
+            WorkReportPlanItemService._raise_not_found(
+                "Personnel position not found or inactive"
+            )
+
+        return position
+
+    @staticmethod
+    def _ensure_personnel_position_available(
+        db: Session,
+        *,
+        work_report_id: int,
+        personnel_position_id: int | None,
+        position_name: str,
+        exclude_item_id: int | None = None,
+    ) -> None:
+        # Match legacy rows by name and linked rows by ID.
+        # Inactive items still reserve their position until soft-deleted.
+        name_match = (
+            func.trim(WorkReportPlanItem.section_item)
+            == position_name.strip()
+        )
+
+        if personnel_position_id is not None:
+            position_match = or_(
+                WorkReportPlanItem.personnel_position_id
+                == personnel_position_id,
+                and_(
+                    WorkReportPlanItem.personnel_position_id.is_(None),
+                    name_match,
+                ),
+            )
+        else:
+            position_match = name_match
+
+        stmt = select(
+            WorkReportPlanItem.work_report_plan_item_id
+        ).where(
+            WorkReportPlanItem.work_report_id == work_report_id,
+            WorkReportPlanItem.section_no == 1,
+            WorkReportPlanItem.mark_flag.is_(False),
+            position_match,
+        )
+
+        if exclude_item_id is not None:
+            stmt = stmt.where(
+                WorkReportPlanItem.work_report_plan_item_id
+                != exclude_item_id,
+            )
+
+        if db.scalar(stmt.limit(1)) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Personnel position already exists in this report section",
+            )
+
+    # ============================================================
     # Commit and refresh
     # ============================================================
 
@@ -260,6 +346,29 @@ class WorkReportPlanItemService:
             section_no=data["section_no"],
             sequence_no=data["sequence_no"],
         )
+
+        personnel_position_id = data.get("personnel_position_id")
+
+        WorkReportPlanItemService._validate_personnel_position_section(
+            data["section_no"],
+            personnel_position_id,
+        )
+
+        if data["section_no"] == 1:
+            if personnel_position_id is not None:
+                position = WorkReportPlanItemService._get_active_personnel_position(
+                    db,
+                    personnel_position_id,
+                )
+                # Store the master name as a snapshot for historical reports.
+                data["section_item"] = position.position_name
+
+            WorkReportPlanItemService._ensure_personnel_position_available(
+                db,
+                work_report_id=data["work_report_id"],
+                personnel_position_id=personnel_position_id,
+                position_name=data["section_item"],
+            )
 
         item = WorkReportPlanItem(
             **data,
@@ -429,6 +538,41 @@ class WorkReportPlanItemService:
             sequence_no=sequence_no,
             exclude_item_id=item.work_report_plan_item_id,
         )
+
+        personnel_position_id = data.get(
+            "personnel_position_id",
+            item.personnel_position_id,
+        )
+
+        WorkReportPlanItemService._validate_personnel_position_section(
+            section_no,
+            personnel_position_id,
+        )
+
+        if section_no == 1:
+            position_changed = personnel_position_id != item.personnel_position_id
+
+            if position_changed and personnel_position_id is not None:
+                position = WorkReportPlanItemService._get_active_personnel_position(
+                    db,
+                    personnel_position_id,
+                )
+                data["section_item"] = position.position_name
+            elif personnel_position_id is not None:
+                # Keep the saved name when the reference is unchanged, even if
+                # the master position was renamed or deactivated later.
+                data.pop("section_item", None)
+
+            section_item = data.get("section_item", item.section_item)
+
+            if position_changed or section_item != item.section_item:
+                WorkReportPlanItemService._ensure_personnel_position_available(
+                    db,
+                    work_report_id=item.work_report_id,
+                    personnel_position_id=personnel_position_id,
+                    position_name=section_item,
+                    exclude_item_id=item.work_report_plan_item_id,
+                )
 
         for field, value in data.items():
             setattr(item, field, value)

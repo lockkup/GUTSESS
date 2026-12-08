@@ -612,6 +612,26 @@
 /* ตรวจครบ Check-in + Check-out */
 .shiftCompleted { background-color: #116839; color: #ffffff; }
 
+/* ตรวจแล้ว (โทร): แสดง D/N และ (โทร) คนละบรรทัด ใช้สีเขียวเข้มเดิม */
+.shiftCallMark {
+  flex-direction: column;
+  gap: 1px;
+}
+
+.shiftCallLabel {
+  display: block;
+  flex-shrink: 0;
+  font-size: 8px;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+/* เมื่อมีทั้ง D/N ในวันเดียวกัน ให้มีพื้นที่พอสำหรับข้อความ (โทร) */
+.shiftMarks:has(.shiftCallMark):has(.shiftMark ~ .shiftMark) {
+  min-height: 40px;
+}
+
 /* Check-in แล้ว ยังไม่ครบ Check-out */
 .shiftCheckin { background-color: #a7e6bd; color: #124e2e; }
 

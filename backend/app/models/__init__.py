@@ -39,6 +39,7 @@ from .work_report_item_type import WorkReportItemType
 
 from .work_report_plan_item import WorkReportPlanItem
 from .work_report_personnel import WorkReportPersonnel
+from .work_report_personnel_position import WorkReportPersonnelPosition
 
 # ============================================================
 # Existing Work Report Models
@@ -91,6 +92,7 @@ __all__ = [
     "WorkReportItemType",
     "WorkReportPlanItem",
     "WorkReportPersonnel",
+    "WorkReportPersonnelPosition",
     "WorkReportPurpose",
     "WorkReportPurposeSelection",
     "WorkReportSiteAccess",

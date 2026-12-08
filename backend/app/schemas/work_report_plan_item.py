@@ -45,6 +45,11 @@ class WorkReportPlanItemBase(BaseModel):
         max_length=DBConstants.WORK_REPORT_PLAN_SECTION_ITEM_LENGTH,
     )
 
+    personnel_position_id: int | None = Field(
+        default=None,
+        gt=0,
+    )
+
     total_personnel: int | None = Field(
         default=None,
         ge=0,
@@ -83,6 +88,14 @@ class WorkReportPlanItemBase(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def validate_personnel_position(self) -> WorkReportPlanItemBase:
+        if self.personnel_position_id is not None and self.section_no != 1:
+            raise ValueError(
+                "personnel_position_id is only allowed for section_no = 1"
+            )
+        return self
+
 
 class WorkReportPlanItemCreate(WorkReportPlanItemBase):
     created_by: str = Field(
@@ -114,6 +127,11 @@ class WorkReportPlanItemUpdate(BaseModel):
         default=None,
         min_length=1,
         max_length=DBConstants.WORK_REPORT_PLAN_SECTION_ITEM_LENGTH,
+    )
+
+    personnel_position_id: int | None = Field(
+        default=None,
+        gt=0,
     )
 
     total_personnel: int | None = Field(
@@ -173,6 +191,20 @@ class WorkReportPlanItemUpdate(BaseModel):
         ):
             raise ValueError(
                 "absent_personnel must not exceed total_personnel"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_personnel_position(self) -> WorkReportPlanItemUpdate:
+        # Partial updates may omit section_no or personnel_position_id.
+        # The service must validate the effective values against the existing row.
+        if (
+            self.section_no is not None
+            and self.section_no != 1
+            and self.personnel_position_id is not None
+        ):
+            raise ValueError(
+                "personnel_position_id is only allowed for section_no = 1"
             )
         return self
 

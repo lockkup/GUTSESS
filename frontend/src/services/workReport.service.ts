@@ -29,9 +29,30 @@ import type {
 
 const PURPOSE_BASE_PATH = "/work-report-purposes";
 const ITEM_TYPE_BASE_PATH = "/work-report-item-types";
+const PERSONNEL_POSITION_BASE_PATH = "/work-report-personnel-positions";
 const WORK_REPORT_BASE_PATH = "/work-reports";
 const WORK_REPORT_ITEM_BASE_PATH = "/work-report-items";
 const WORK_REPORT_DETAIL_BASE_PATH = "/work-report-details";
+
+export type WorkReportPersonnelPositionResponse = {
+  personnel_position_id: number;
+  position_name: string;
+  sequence_no: number;
+  is_active: boolean;
+  mark_flag: boolean;
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+  updated_by: string | null;
+};
+
+export type WorkReportPersonnelPositionListParams = {
+  skip?: number;
+  limit?: number;
+  position_name?: string;
+  is_active?: boolean;
+  include_deleted?: boolean;
+};
 
 export type WorkReportItemImageResponse = {
   time_record_image_id: number;
@@ -131,6 +152,25 @@ export const workReportService = {
     return api.get<WorkReportItemTypeResponse[]>(
       `${ITEM_TYPE_BASE_PATH}/`,
       params,
+    );
+  },
+
+  /**
+   * Master Data: ตำแหน่งกำลังพลสำหรับหัวข้อ 1 ของรายงานตามแผน
+   * GET /api/work-report-personnel-positions/
+   */
+  getWorkReportPersonnelPositions(
+    params: WorkReportPersonnelPositionListParams = {},
+  ) {
+    return api.get<WorkReportPersonnelPositionResponse[]>(
+      `${PERSONNEL_POSITION_BASE_PATH}/`,
+      {
+        skip: 0,
+        limit: 100,
+        is_active: true,
+        include_deleted: false,
+        ...params,
+      },
     );
   },
 

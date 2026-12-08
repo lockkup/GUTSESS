@@ -312,6 +312,7 @@ class WorkReportPlannedLookupService:
             {
                 "id": str(item.work_report_plan_item_id),
                 "position": item.section_item,
+                "personnel_position_id": item.personnel_position_id,
                 "total": item.total_personnel or 0,
                 "absent": item.absent_personnel or 0,
                 "unit": item.unit or "คน",

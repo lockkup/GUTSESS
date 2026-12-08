@@ -212,6 +212,10 @@ class PlannedHeadcountSave(BaseModel):
         min_length=1,
         max_length=DBConstants.WORK_REPORT_PLAN_SECTION_ITEM_LENGTH,
     )
+    personnel_position_id: int | None = Field(
+        default=None,
+        gt=0,
+    )
     total: int = Field(..., ge=0, le=DBConstants.UNSIGNED_INT_MAX)
     absent: int = Field(..., ge=0, le=DBConstants.UNSIGNED_INT_MAX)
     unit: str = Field(
@@ -335,6 +339,14 @@ class WorkReportPlannedDraftSave(BaseModel):
         if len(headcount_ids) != len(set(headcount_ids)):
             raise ValueError("headcounts contains duplicate row id")
 
+        position_ids = [
+            row.personnel_position_id
+            for row in self.headcounts
+            if row.personnel_position_id is not None
+        ]
+        if len(position_ids) != len(set(position_ids)):
+            raise ValueError("headcounts contains duplicate personnel_position_id")
+
         for section_no, rows in self.sections.items():
             ids = [row.id for row in rows]
             if len(ids) != len(set(ids)):
@@ -355,8 +367,8 @@ class WorkReportPlannedDraftSave(BaseModel):
             if any(not row.staffName for row in details.staffing):
                 raise ValueError("staffing rows require staffName")
 
-        # Section 1 positions are manually entered, so a named 0/0 row is
-        # valid report data. A completely empty PUT must still be rejected.
+        # Section 1 supports master positions and legacy rows without a position ID.
+        # A named 0/0 row is valid; a completely empty PUT must still be rejected.
         if not (
             self.headcounts
             or self.headcountNote.strip()
@@ -433,6 +445,14 @@ class WorkReportPlannedDraftPatch(BaseModel):
             ids = [row.id for row in self.headcounts]
             if len(ids) != len(set(ids)):
                 raise ValueError("headcounts contains duplicate row id")
+
+            position_ids = [
+                row.personnel_position_id
+                for row in self.headcounts
+                if row.personnel_position_id is not None
+            ]
+            if len(position_ids) != len(set(position_ids)):
+                raise ValueError("headcounts contains duplicate personnel_position_id")
 
         for section_no, rows in self.sections.items():
             ids = [row.id for row in rows]
