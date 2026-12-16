@@ -35,6 +35,11 @@ class InspectionSummaryExportFilter(BaseModel):
     # ใช้ปี ค.ศ. เช่น 2026 (Frontend แปลงจาก พ.ศ. ก่อนส่ง)
     year: int = Field(..., ge=2020, le=2100)
 
+    # ประเภทรายงานตาม Checkbox ณ เวลาสร้าง PDF
+    # รองรับ Export Job เดิมที่ยังไม่มีทั้งสอง Field ใน filters_json
+    include_planned: bool = True
+    include_other: bool = False
+
     # ต้องเลือกภาคและเขตก่อนสร้างรายงาน เช่นเดียวกับหน้าเว็บไซต์
     department_id: int = Field(..., gt=0)
     division_id: int = Field(..., gt=0)

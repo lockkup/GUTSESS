@@ -1,6 +1,7 @@
 // src/services/workReportPlannedLookup.service.ts
 
 import { api } from "../lib/api";
+import { requestSupplementalReport } from "./workReport.service";
 import type {
   GetPlannedFormDataParams,
   PlannedFormDataResponse,
@@ -225,6 +226,84 @@ export const workReportPlannedLookupService = {
 
     // Normalize at the API boundary before any old row can be copied into the form.
     // Keep the A/B discriminated union intact and preserve last_saved unchanged.
+    if (result.case === "A") {
+      return { ...result, report: normalizePlannedPersonnelCodes(result.report) };
+    }
+    return { ...result, report: normalizePlannedPersonnelCodes(result.report) };
+  },
+
+
+  /** ผลัดที่บันทึกในรายงานเสริม/ซ่อมของรายการลงเวลานอกแผนเดิม */
+  async getSupplementalSavedShift(
+    timeRecordId: number,
+    employeeCode: string,
+  ): Promise<"day" | "night" | null> {
+    if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id สำหรับตรวจผลัดเสริม/ซ่อมที่บันทึก");
+    }
+    const result = await requestSupplementalReport<{ guard_duty_shift: "day" | "night" | null }>(
+      `/time-record/${timeRecordId}/saved-shift`,
+      employeeCode,
+    );
+    if (!result || !Object.prototype.hasOwnProperty.call(result, "guard_duty_shift") ||
+        (result.guard_duty_shift !== null &&
+         result.guard_duty_shift !== "day" && result.guard_duty_shift !== "night")) {
+      throw new Error("Backend ส่งผลัด รปภ. ที่บันทึกไว้ไม่ถูกต้อง");
+    }
+    return result.guard_duty_shift;
+  },
+
+  /**
+   * A: ข้อมูลเสริม/ซ่อมปัจจุบัน 1-7 พร้อมรูปเดิม
+   * B: ต้นแบบตามแผนก่อนหน้า 1-2 ไม่รวมรูปเดิม
+   * C: ฟอร์มว่างเมื่อ Backend ยืนยันว่าไม่มีต้นแบบ
+   * ใช้รหัสพนักงานที่เข้าสู่ระบบ ไม่ใช่ personnelCode ของ รปภ.
+   * ไม่แปลงข้อผิดพลาด API เป็น Case C
+   */
+  async getSupplementalFormData(
+    params: GetPlannedFormDataParams,
+    employeeCode: string,
+  ): Promise<PlannedFormDataResponse> {
+    const query = buildFormDataQuery(params);
+    const result = await requestSupplementalReport<PlannedFormDataResponse>(
+      `/form-data?${query}`,
+      employeeCode,
+    );
+
+    if (!result || (result.case !== "A" && result.case !== "B" && result.case !== "C")) {
+      throw new Error("รูปแบบข้อมูลรายงานเสริม/ซ่อมจาก Backend ไม่ถูกต้อง");
+    }
+
+    if (Object.prototype.hasOwnProperty.call(result, "last_saved")) {
+      validateLastSaved((result as unknown as { last_saved: unknown }).last_saved);
+    }
+
+    if (result.case === "C") {
+      validateHeadcounts(result.headcounts);
+      return result;
+    }
+
+    if (
+      !result.report ||
+      !result.report.sections ||
+      !Array.isArray(result.report.sections["2"]) ||
+      result.report.guardDutyShift !== params.guard_duty_shift
+    ) {
+      throw new Error("ข้อมูลรายงานเสริม/ซ่อมไม่ครบหรือผลัด รปภ. ไม่ตรงกับที่เลือก");
+    }
+
+    validateHeadcounts(result.report.headcounts);
+
+    if (
+      result.case === "A" &&
+      (["3", "4", "5", "6", "7"] as const).some(
+        (section) => !Array.isArray(result.report.sections[section]),
+      )
+    ) {
+      throw new Error("ข้อมูลรายงานเสริม/ซ่อมปัจจุบันหัวข้อ 3-7 ไม่ครบ");
+    }
+
+    // รักษาข้อมูลเดิมทุกฟิลด์และไม่เลือกแทนผู้ใช้เมื่อรหัส รปภ. ขัดแย้งกัน
     if (result.case === "A") {
       return { ...result, report: normalizePlannedPersonnelCodes(result.report) };
     }

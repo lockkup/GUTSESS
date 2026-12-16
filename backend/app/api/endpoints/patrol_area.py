@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 from app.core import get_db
 from app.core.constants import DBConstants
 from app.schemas.patrol_area import (
+    PatrolAreaDetailsUpdateRequest,
+    PatrolAreaDetailsUpdateResponse,
     PatrolAreaLocationUpdateRequest,
     PatrolAreaLocationUpdateResponse,
     PatrolAreaSearchResponse,
@@ -74,6 +76,21 @@ def update_patrol_area_location(
     db: Session = Depends(get_db),
 ) -> PatrolAreaLocationUpdateResponse:
     return PatrolAreaService.update_patrol_area_location(
+        db=db,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/update-details",
+    response_model=PatrolAreaDetailsUpdateResponse,
+    status_code=status.HTTP_200_OK,
+)
+def update_patrol_area_details(
+    payload: PatrolAreaDetailsUpdateRequest,
+    db: Session = Depends(get_db),
+) -> PatrolAreaDetailsUpdateResponse:
+    return PatrolAreaService.update_patrol_area_details(
         db=db,
         payload=payload,
     )

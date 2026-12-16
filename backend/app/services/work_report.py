@@ -30,6 +30,7 @@ from app.models.time_record_image import TimeRecordImage
 from app.models.work_report import WorkReport
 from app.models.work_report_detail import WorkReportDetail
 from app.models.work_report_item import WorkReportItem
+from app.models.work_report_item_type import WorkReportItemType
 from app.models.work_report_personnel import WorkReportPersonnel
 from app.models.work_report_personnel_position import WorkReportPersonnelPosition
 from app.models.work_report_plan_item import WorkReportPlanItem
@@ -54,6 +55,7 @@ from app.services.work_report_planned_lookup import WorkReportPlannedLookupServi
 BANGKOK_TIMEZONE = ZoneInfo("Asia/Bangkok")
 UNPLANNED_REPORT_TYPE = "unplanned"
 PLANNED_REPORT_TYPE = "planned"
+SUPPLEMENTAL_ITEM_CODE = "supplemental_inspection"
 
 
 class WorkReportService:
@@ -1061,6 +1063,190 @@ class WorkReportService:
         )
 
     # ============================================================
+    # Supplemental inspection: reuse the existing unplanned header.
+    # The activity row is the saved marker and supplies supplemental audit data.
+    # Store headcount notes in work_report.additional_note, as for planned reports.
+    # ============================================================
+
+    @staticmethod
+    def _authorize_supplemental_record(
+        db: Session,
+        time_record_id: int,
+        caller_employee_code: str,
+    ) -> TimeRecord:
+        # caller_employee_code MUST come from authenticated server-side
+        # identity, never from a request body or an unverified header.
+        record = db.scalar(
+            select(TimeRecord)
+            .options(load_only(
+                TimeRecord.time_record_id,
+                TimeRecord.employee_code,
+                TimeRecord.checkin,
+            ))
+            .where(TimeRecord.time_record_id == time_record_id)
+        )
+        if record is None:
+            WorkReportService._raise_not_found(TIME_RECORD_NOT_FOUND_DETAIL)
+        WorkReportService._ensure_employee_exists(
+            db=db,
+            employee_code=caller_employee_code,
+            detail=UPDATED_BY_EMPLOYEE_NOT_FOUND_DETAIL,
+        )
+        if record.employee_code != caller_employee_code:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This employee cannot access the requested time record",
+            )
+        if not record.checkin:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Time record has not been checked in",
+            )
+        return record
+
+    @staticmethod
+    def _validate_supplemental_header(report: WorkReport) -> None:
+        if (
+            report.report_type != UNPLANNED_REPORT_TYPE
+            or WorkReportService._is_deleted_or_inactive(report)
+            or report.report_status != "active"
+            or not report.document_no
+            or not report.document_no.strip()
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Supplemental inspection requires an active unplanned report with a document number",
+            )
+
+    @staticmethod
+    def get_supplemental_report_by_time_record_id(
+        db: Session,
+        time_record_id: int,
+        *,
+        caller_employee_code: str,
+    ) -> WorkReport:
+        WorkReportService._authorize_supplemental_record(
+            db, time_record_id, caller_employee_code,
+        )
+        report = WorkReportService.get_work_report_by_time_record_id(
+            db=db, time_record_id=time_record_id,
+        )
+        WorkReportService._validate_supplemental_header(report)
+        return report
+
+    @staticmethod
+    def ensure_supplemental_report_for_time_record(
+        db: Session,
+        time_record_id: int,
+        *,
+        caller_employee_code: str,
+    ) -> WorkReport:
+        # WorkRecordReport already ensures its unplanned header. Do not
+        # create another header, reserve a number or mark an inspection
+        # as saved merely because the form was opened.
+        return WorkReportService.get_supplemental_report_by_time_record_id(
+            db=db, time_record_id=time_record_id,
+            caller_employee_code=caller_employee_code,
+        )
+
+    @staticmethod
+    def _supplemental_marker_for_write(
+        db: Session,
+        report: WorkReport,
+        updated_by: str,
+        *,
+        allow_first_save: bool,
+    ) -> WorkReportItem:
+        # Caller holds the report row lock. Resolve by code, not a numeric ID.
+        item_type = db.scalar(select(WorkReportItemType).where(
+            WorkReportItemType.work_item_code == SUPPLEMENTAL_ITEM_CODE,
+            WorkReportItemType.is_active.is_(True),
+            WorkReportItemType.mark_flag.is_(False),
+        ))
+        if item_type is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Supplemental inspection activity type is missing or inactive",
+            )
+        markers = list(db.scalars(
+            select(WorkReportItem).where(
+                WorkReportItem.work_report_id == report.work_report_id,
+                WorkReportItem.work_item_type_id == item_type.work_item_type_id,
+                WorkReportItem.mark_flag.is_(False),
+            ).with_for_update()
+        ).all())
+        if len(markers) > 1 or any(not row.is_active for row in markers):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ambiguous or inactive supplemental activity; resolve existing records first",
+            )
+        if report.guard_shift_id is not None:
+            if not markers:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Saved supplemental inspection is missing its activity marker",
+                )
+            return markers[0]
+
+        if not allow_first_save:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Save the complete supplemental report before editing it",
+            )
+        existing_plan_item = db.scalar(
+            select(WorkReportPlanItem.work_report_plan_item_id).where(
+                WorkReportPlanItem.work_report_id == report.work_report_id,
+                WorkReportPlanItem.mark_flag.is_(False),
+            ).limit(1)
+        )
+        if existing_plan_item is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Unassigned supplemental report already contains section data",
+            )
+        # Do not overwrite an old unplanned note whose meaning is unknown.
+        # Once the supplemental shift and marker are assigned by a successful
+        # save, additional_note is the headcount note for that inspection.
+        if report.additional_note and report.additional_note.strip():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Existing unplanned additional note must be reviewed before the first supplemental save",
+            )
+        if markers:
+            # Keep any legacy activity text and images unchanged. The marker
+            # no longer owns the headcount note.
+            return markers[0]
+
+        last_sequence = db.scalar(
+            select(WorkReportItem.sequence_no)
+            .where(
+                WorkReportItem.work_report_id == report.work_report_id,
+                WorkReportItem.mark_flag.is_(False),
+            )
+            .order_by(WorkReportItem.sequence_no.desc())
+            .limit(1)
+            .with_for_update()
+        ) or 0
+        if last_sequence >= DBConstants.UNSIGNED_SMALLINT_MAX:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Too many report activities",
+            )
+        marker = WorkReportItem(
+            work_report_id=report.work_report_id,
+            work_item_type_id=item_type.work_item_type_id,
+            sequence_no=last_sequence + 1,
+            work_item_other=None,
+            work_item_detail=None,
+            is_active=True,
+            mark_flag=False,
+            created_by=updated_by,
+            updated_by=updated_by,
+        )
+        db.add(marker)
+        return marker
+
+    # ============================================================
     # Save - Planned Work Report draft (sections 1-7)
     # ============================================================
 
@@ -1485,6 +1671,38 @@ class WorkReportService:
         time_record_id: int,
         payload: WorkReportPlannedDraftSave,
     ) -> WorkReport:
+        return WorkReportService._save_inspection_report_draft(
+            db, time_record_id, payload, report_type=PLANNED_REPORT_TYPE,
+        )
+
+    @staticmethod
+    def save_supplemental_report_draft(
+        db: Session,
+        time_record_id: int,
+        payload: WorkReportPlannedDraftSave,
+        *,
+        caller_employee_code: str,
+    ) -> WorkReport:
+        WorkReportService._authorize_supplemental_record(
+            db, time_record_id, caller_employee_code,
+        )
+        if payload.updated_by != caller_employee_code:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Report editor does not match the authenticated employee",
+            )
+        return WorkReportService._save_inspection_report_draft(
+            db, time_record_id, payload, report_type=UNPLANNED_REPORT_TYPE,
+        )
+
+    @staticmethod
+    def _save_inspection_report_draft(
+        db: Session,
+        time_record_id: int,
+        payload: WorkReportPlannedDraftSave,
+        *,
+        report_type: str,
+    ) -> WorkReport:
         WorkReportService._reject_unsupported(payload)
         if any(
             len(rows) > DBConstants.UNSIGNED_SMALLINT_MAX
@@ -1501,18 +1719,26 @@ class WorkReportService:
             report = db.scalar(
                 select(WorkReport).where(
                     WorkReport.time_record_id == time_record_id,
-                    WorkReport.report_type == "planned",
+                    WorkReport.report_type == report_type,
                 ).with_for_update()
             )
             if report is None or report.mark_flag:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Planned work report not found",
+                    detail=(
+                        "Supplemental work report not found"
+                        if report_type == UNPLANNED_REPORT_TYPE
+                        else "Planned work report not found"
+                    ),
                 )
             if not report.is_active or report.report_status != "active":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Planned work report is inactive or cancelled",
+                    detail=(
+                        "Supplemental work report is inactive or cancelled"
+                        if report_type == UNPLANNED_REPORT_TYPE
+                        else "Planned work report is inactive or cancelled"
+                    ),
                 )
             record = db.scalar(select(TimeRecord).where(
                 TimeRecord.time_record_id == time_record_id,
@@ -1535,6 +1761,20 @@ class WorkReportService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="This employee cannot edit the requested time record",
                 )
+            supplemental = report_type == UNPLANNED_REPORT_TYPE
+            marker = None
+            if supplemental:
+                WorkReportService._validate_supplemental_header(report)
+                if not record.checkin:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Time record has not been checked in",
+                    )
+                marker = WorkReportService._supplemental_marker_for_write(
+                    db, report, payload.updated_by,
+                    allow_first_save=True,
+                )
+
             guard_shift_id = WorkReportPlannedLookupService._get_guard_shift_id(
                 db, payload.guardDutyShift
             )
@@ -1590,6 +1830,9 @@ class WorkReportService:
 
             report.guard_shift_id = guard_shift_id
             report.additional_note = payload.headcountNote or None
+            if marker is not None:
+                marker.updated_by = payload.updated_by
+                marker.updated_at = datetime.now(BANGKOK_TIMEZONE).replace(tzinfo=None)
             report.updated_by = payload.updated_by
             WorkReportService._save_headcounts(
                 db, report, payload, existing
@@ -1638,6 +1881,38 @@ class WorkReportService:
         time_record_id: int,
         payload: WorkReportPlannedDraftPatch,
     ) -> WorkReport:
+        return WorkReportService._patch_inspection_report_draft(
+            db, time_record_id, payload, report_type=PLANNED_REPORT_TYPE,
+        )
+
+    @staticmethod
+    def patch_supplemental_report_draft(
+        db: Session,
+        time_record_id: int,
+        payload: WorkReportPlannedDraftPatch,
+        *,
+        caller_employee_code: str,
+    ) -> WorkReport:
+        WorkReportService._authorize_supplemental_record(
+            db, time_record_id, caller_employee_code,
+        )
+        if payload.updated_by != caller_employee_code:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Report editor does not match the authenticated employee",
+            )
+        return WorkReportService._patch_inspection_report_draft(
+            db, time_record_id, payload, report_type=UNPLANNED_REPORT_TYPE,
+        )
+
+    @staticmethod
+    def _patch_inspection_report_draft(
+        db: Session,
+        time_record_id: int,
+        payload: WorkReportPlannedDraftPatch,
+        *,
+        report_type: str,
+    ) -> WorkReport:
         """Replace only supplied section/site snapshots in one transaction.
 
         Untouched sections, other sites and their personnel retain their IDs.
@@ -1678,18 +1953,26 @@ class WorkReportService:
             report = db.scalar(
                 select(WorkReport).where(
                     WorkReport.time_record_id == time_record_id,
-                    WorkReport.report_type == "planned",
+                    WorkReport.report_type == report_type,
                 ).with_for_update()
             )
             if report is None or report.mark_flag:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Planned work report not found",
+                    detail=(
+                        "Supplemental work report not found"
+                        if report_type == UNPLANNED_REPORT_TYPE
+                        else "Planned work report not found"
+                    ),
                 )
             if not report.is_active or report.report_status != "active":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Planned work report is inactive or cancelled",
+                    detail=(
+                        "Supplemental work report is inactive or cancelled"
+                        if report_type == UNPLANNED_REPORT_TYPE
+                        else "Planned work report is inactive or cancelled"
+                    ),
                 )
             record = db.scalar(select(TimeRecord).where(
                 TimeRecord.time_record_id == time_record_id,
@@ -1711,6 +1994,20 @@ class WorkReportService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="This employee cannot edit the requested time record",
                 )
+            supplemental = report_type == UNPLANNED_REPORT_TYPE
+            marker = None
+            if supplemental:
+                WorkReportService._validate_supplemental_header(report)
+                if not record.checkin:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Time record has not been checked in",
+                    )
+                marker = WorkReportService._supplemental_marker_for_write(
+                    db, report, payload.updated_by,
+                    allow_first_save=False,
+                )
+
             guard_shift_id = WorkReportPlannedLookupService._get_guard_shift_id(
                 db, payload.guardDutyShift
             )
@@ -1757,6 +2054,11 @@ class WorkReportService:
             report.updated_by = payload.updated_by
             if payload.headcountNote is not None:
                 report.additional_note = payload.headcountNote or None
+            if marker is not None:
+                marker.updated_by = payload.updated_by
+                # Explicitly touch the marker even for section-only changes;
+                # the shared report's timestamp also changes on other activities.
+                marker.updated_at = datetime.now(BANGKOK_TIMEZONE).replace(tzinfo=None)
             if payload.headcounts is not None:
                 WorkReportService._save_headcounts(db, report, payload, existing)
 
@@ -1956,23 +2258,63 @@ class WorkReportService:
         time_record_id: int,
         payload: WorkReportPlannedGuardShiftChange,
     ) -> WorkReport:
+        return WorkReportService._change_inspection_report_guard_shift(
+            db, time_record_id, payload, report_type=PLANNED_REPORT_TYPE,
+        )
+
+    @staticmethod
+    def change_supplemental_report_guard_shift(
+        db: Session,
+        time_record_id: int,
+        payload: WorkReportPlannedGuardShiftChange,
+        *,
+        caller_employee_code: str,
+    ) -> WorkReport:
+        WorkReportService._authorize_supplemental_record(
+            db, time_record_id, caller_employee_code,
+        )
+        if payload.updated_by != caller_employee_code:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Report editor does not match the authenticated employee",
+            )
+        return WorkReportService._change_inspection_report_guard_shift(
+            db, time_record_id, payload, report_type=UNPLANNED_REPORT_TYPE,
+        )
+
+    @staticmethod
+    def _change_inspection_report_guard_shift(
+        db: Session,
+        time_record_id: int,
+        payload: WorkReportPlannedGuardShiftChange,
+        *,
+        report_type: str,
+    ) -> WorkReport:
         """Correct the shift of one planned report; preserve its data and ID."""
         try:
             report = db.scalar(
                 select(WorkReport).where(
                     WorkReport.time_record_id == time_record_id,
-                    WorkReport.report_type == PLANNED_REPORT_TYPE,
+                    WorkReport.report_type == report_type,
                 ).with_for_update()
             )
             if report is None or report.mark_flag:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Planned work report not found",
+                    detail=(
+                        "Supplemental work report not found"
+                        if report_type == UNPLANNED_REPORT_TYPE
+                        else "Planned work report not found"
+                    ),
                 )
             if not report.is_active or report.report_status != "active":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Planned work report is inactive or cancelled",
+                    detail=(
+                        "Supplemental work report is inactive or cancelled"
+                        if report_type == UNPLANNED_REPORT_TYPE
+                        else "Planned work report is inactive or cancelled"
+                    ),
                 )
             record = db.scalar(select(TimeRecord).where(
                 TimeRecord.time_record_id == time_record_id,
@@ -1995,16 +2337,35 @@ class WorkReportService:
                     detail="This employee cannot edit the requested time record",
                 )
 
+            supplemental = report_type == UNPLANNED_REPORT_TYPE
+            marker = None
+            if supplemental:
+                WorkReportService._validate_supplemental_header(report)
+                if not record.checkin:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Time record has not been checked in",
+                    )
+                marker = WorkReportService._supplemental_marker_for_write(
+                    db, report, payload.updated_by,
+                    allow_first_save=False,
+                )
+
             expected_id = WorkReportPlannedLookupService._get_guard_shift_id(
                 db, payload.expected_guard_duty_shift
             )
             new_id = WorkReportPlannedLookupService._get_guard_shift_id(
                 db, payload.guard_duty_shift
             )
+            get_report = (
+                WorkReportService.get_work_report_by_time_record_id
+                if supplemental
+                else WorkReportService.get_planned_report_by_time_record_id
+            )
             if report.guard_shift_id == new_id:
                 # Repeating a successful correction must not create another
                 # report or update its child rows.
-                return WorkReportService.get_planned_report_by_time_record_id(
+                return get_report(
                     db=db, time_record_id=time_record_id
                 )
             if report.guard_shift_id != expected_id:
@@ -2015,8 +2376,11 @@ class WorkReportService:
 
             report.guard_shift_id = new_id
             report.updated_by = payload.updated_by
+            if marker is not None:
+                marker.updated_by = payload.updated_by
+                marker.updated_at = datetime.now(BANGKOK_TIMEZONE).replace(tzinfo=None)
             db.commit()
-            return WorkReportService.get_planned_report_by_time_record_id(
+            return get_report(
                 db=db, time_record_id=time_record_id
             )
         except IntegrityError as exc:
@@ -2043,6 +2407,16 @@ class WorkReportService:
         )
 
         update_data = payload.model_dump(exclude_unset=True)
+        # Once a supplemental inspection has been saved, only its draft
+        # endpoints may change the headcount note. Ordinary unplanned updates
+        # that omit the field (or resubmit the same value) remain supported.
+        if work_report.guard_shift_id is not None and "additional_note" in update_data:
+            if update_data["additional_note"] != work_report.additional_note:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Edit the headcount note through the supplemental inspection form",
+                )
+            update_data.pop("additional_note")
         purpose_selections = update_data.pop(
             "purpose_selections",
             None,
@@ -2277,6 +2651,37 @@ class WorkReportService:
             .with_for_update()
         )
         purpose_selections = list(db.scalars(purpose_stmt).all())
+
+        # A structured supplemental report shares this unplanned header.
+        # Clear only its own section rows and children on whole-report reset.
+        # Preserve soft-deleted rows and their image evidence for audit.
+        if work_report.guard_shift_id is not None:
+            plan_items = list(db.scalars(
+                select(WorkReportPlanItem).where(
+                    WorkReportPlanItem.work_report_id == work_report_id,
+                    WorkReportPlanItem.mark_flag.is_(False),
+                ).with_for_update()
+            ).all())
+            site_ids = [
+                item.work_report_plan_item_id
+                for item in plan_items if item.section_no == 2
+            ]
+            for model in (WorkReportPersonnel, WorkReportSiteAccess):
+                if not site_ids:
+                    continue
+                children = db.scalars(select(model).where(
+                    model.work_report_plan_item_id.in_(site_ids),
+                    model.mark_flag.is_(False),
+                ).with_for_update()).all()
+                for child in children:
+                    child.mark_flag = True
+                    child.is_active = False
+                    child.updated_by = updated_by
+            for item in plan_items:
+                item.mark_flag = True
+                item.is_active = False
+                item.updated_by = updated_by
+            work_report.guard_shift_id = None
 
         for item in work_report_items:
             item.mark_flag = True

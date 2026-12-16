@@ -1,6 +1,6 @@
 // src/services/workReport.service.ts
 
-import { api } from "../lib/api";
+import { api, API_BASE_URL } from "../lib/api";
 import type {
   GuardDutyShift,
   OnPlanReportDraft,
@@ -121,6 +121,118 @@ export type PlannedGuardShiftChange = {
   guard_duty_shift: GuardDutyShift;
   updated_by: string;
 };
+
+/** Response of an unplanned header used by the supplemental inspection form. */
+export type SupplementalWorkReportResponse = WorkReportResponse & {
+  report_type: "unplanned";
+  guard_shift_id: number | null;
+};
+
+const SUPPLEMENTAL_BASE_PATH = `${WORK_REPORT_BASE_PATH}/supplemental`;
+
+/**
+ * Supplemental endpoints use the existing ESS request actor header.
+ * api.ts does not currently expose per-request headers on its methods.
+ * Keep this transport scoped to supplemental requests; do not modify login,
+ * stored tokens or the existing planned/unplanned API methods.
+ * An employee-code header is not cryptographic authentication.
+ */
+export async function requestSupplementalReport<T>(
+  path: string,
+  employeeCode: string,
+  method: "GET" | "POST" | "PUT" | "PATCH" = "GET",
+  body?: unknown,
+): Promise<T> {
+  const actorCode = employeeCode.trim();
+  if (!/^\d{6}$/.test(actorCode)) {
+    throw new Error("ไม่พบรหัสพนักงานที่ถูกต้อง กรุณาเข้าสู่ระบบใหม่");
+  }
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Employee-Code": actorCode,
+  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (API_BASE_URL.includes(".loca.lt")) {
+    headers["bypass-tunnel-reminder"] = "1";
+  }
+
+  const response = await fetch(`${API_BASE_URL}${SUPPLEMENTAL_BASE_PATH}${path}`, {
+    method,
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const raw = await response.text();
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    data = raw;
+  }
+
+  if (!response.ok) {
+    const detail = data && typeof data === "object" && "detail" in data
+      ? (data as { detail: unknown }).detail
+      : data;
+    const message = typeof detail === "string"
+      ? detail
+      : Array.isArray(detail)
+        ? detail.map((item) => {
+            if (!item || typeof item !== "object") return String(item);
+            const entry = item as { loc?: unknown[]; msg?: string };
+            return [entry.loc?.join(" > "), entry.msg].filter(Boolean).join(": ")
+              || JSON.stringify(item);
+          }).join("\n")
+        : JSON.stringify(detail);
+    throw new Error(
+      message && !message.trim().startsWith("<")
+        ? message
+        : `เรียก API เสริม/ซ่อมไม่สำเร็จ (HTTP ${response.status})`,
+    );
+  }
+
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Backend ส่งข้อมูลรายงานเสริม/ซ่อมไม่ถูกต้อง");
+  }
+  return data as T;
+}
+
+function supplementalRecordPath(timeRecordId: number): string {
+  if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0) {
+    throw new Error("ไม่พบ time_record_id ที่ถูกต้องสำหรับรายงานเสริม/ซ่อม");
+  }
+  return `/time-record/${timeRecordId}`;
+}
+
+function assertSupplementalEditor(employeeCode: string, updatedBy: string): void {
+  if (employeeCode.trim() !== updatedBy.trim()) {
+    throw new Error("รหัสผู้บันทึกไม่ตรงกับรหัสพนักงานที่เข้าสู่ระบบ");
+  }
+}
+
+async function supplementalHeaderRequest(
+  timeRecordId: number,
+  employeeCode: string,
+  suffix = "",
+  method: "GET" | "POST" | "PUT" | "PATCH" = "GET",
+  body?: unknown,
+): Promise<SupplementalWorkReportResponse> {
+  const path = supplementalRecordPath(timeRecordId);
+  const report = await requestSupplementalReport<SupplementalWorkReportResponse>(
+    `${path}${suffix}`, employeeCode, method, body,
+  );
+  if (
+    report.report_type !== "unplanned" ||
+    report.time_record_id !== timeRecordId ||
+    !Number.isSafeInteger(report.work_report_id) ||
+    report.work_report_id <= 0 ||
+    typeof report.document_no !== "string" ||
+    !report.document_no.trim()
+  ) {
+    throw new Error("Backend ส่งหัวรายงานเสริม/ซ่อมไม่ตรงกับรายการลงเวลา");
+  }
+  return report;
+}
 
 export const workReportService = {
   /**
@@ -269,6 +381,52 @@ export const workReportService = {
       `${WORK_REPORT_BASE_PATH}/planned/time-record/${timeRecordId}/guard-shift`,
       payload,
     );
+  },
+
+  /** อ่านหัวรายงานนอกแผนเดิมสำหรับเสริม/ซ่อม */
+  getSupplementalReportByTimeRecordId(
+    timeRecordId: number,
+    employeeCode: string,
+  ) {
+    return supplementalHeaderRequest(timeRecordId, employeeCode);
+  },
+
+  /** ตรวจสอบหัวรายงานเดิมโดยไม่สร้างเลขเอกสารใหม่ */
+  ensureSupplementalReportByTimeRecordId(
+    timeRecordId: number,
+    employeeCode: string,
+  ) {
+    return supplementalHeaderRequest(timeRecordId, employeeCode, "/ensure", "POST");
+  },
+
+  /** บันทึกหัวข้อ 1–7 ของเสริม/ซ่อมในรายงานนอกแผนเดิม */
+  saveSupplementalReportDraft(
+    timeRecordId: number,
+    payload: PlannedWorkReportDraftSave,
+    employeeCode: string,
+  ) {
+    assertSupplementalEditor(employeeCode, payload.updated_by);
+    return supplementalHeaderRequest(timeRecordId, employeeCode, "/draft", "PUT", payload);
+  },
+
+  /** แก้ไขเฉพาะส่วนที่ส่งมา */
+  patchSupplementalReportDraft(
+    timeRecordId: number,
+    payload: PlannedWorkReportDraftPatch,
+    employeeCode: string,
+  ) {
+    assertSupplementalEditor(employeeCode, payload.updated_by);
+    return supplementalHeaderRequest(timeRecordId, employeeCode, "/draft", "PATCH", payload);
+  },
+
+  /** แก้ไขผลัด รปภ. โดยคงหัวรายงานและรายละเอียดเดิม */
+  changeSupplementalReportGuardShift(
+    timeRecordId: number,
+    payload: PlannedGuardShiftChange,
+    employeeCode: string,
+  ) {
+    assertSupplementalEditor(employeeCode, payload.updated_by);
+    return supplementalHeaderRequest(timeRecordId, employeeCode, "/guard-shift", "PATCH", payload);
   },
 
   /**

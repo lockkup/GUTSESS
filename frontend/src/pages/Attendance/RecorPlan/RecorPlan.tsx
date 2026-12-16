@@ -125,6 +125,8 @@ export type PreparePlannedReportParams = {
 };
 
 type Props = {
+  /** Reuse the same form; API and local-stage scope are owned by the parent. */
+  reportMode?: "planned" | "supplemental";
   empCode: string;
   displayName?: string;
   unitCode?: string | null;
@@ -143,7 +145,9 @@ type Props = {
    * A: read the existing planned report's document number, no creation.
    * B: แสดงข้อมูลเดิมเป็นต้นแบบ โดยยังไม่บังคับให้บันทึกรายการใหม่ในขั้นโหลด
    * C: ใช้หัวรายงานที่เตรียมไว้และเริ่มรายการกำลังพลว่าง
-   * Never call the unplanned ensureWorkReportByTimeRecordId endpoint.
+   * Planned mode uses the planned header; supplemental mode uses the existing
+   * unplanned header through its dedicated supplemental API. Never create a
+   * second header for the same time_record_id.
    */
   onPrepareReport?: (
     params: PreparePlannedReportParams,
@@ -1027,6 +1031,7 @@ function HeadcountNumberInput({
 }
 
 export default function WorkRecordReportPlan({
+  reportMode = "planned",
   empCode,
   displayName,
   unitCode,
@@ -1045,6 +1050,11 @@ export default function WorkRecordReportPlan({
   onSaveAndCheckout,
   onChangeGuardShift,
 }: Props) {
+  const isSupplemental = reportMode === "supplemental";
+  const reportLabel = isSupplemental ? "รายงานเสริม/ซ่อม" : "รายงานตามแผน";
+  // Supplemental returns to the existing unplanned form, never Checkpoint.
+  const returnAfterSave = isSupplemental ? onBack : onReturnToCheckpointAfterSave;
+
   // โหลดผลัดที่บันทึกไว้ก่อน หากยังไม่มีข้อมูลจึงให้ผู้ใช้เลือกเอง
   const [draft, setDraft] = useState<OnPlanReportDraft>(() => createEmptyDraft());
   const [checkingSavedShift, setCheckingSavedShift] = useState(Boolean(onLoadSavedShift));
@@ -1149,7 +1159,7 @@ export default function WorkRecordReportPlan({
     async function loadPrevious() {
       try {
         if (!loadReportDataRef.current) {
-          throw new Error("ยังไม่ได้เชื่อม API โหลดรายงานตามแผน");
+          throw new Error(`ยังไม่ได้เชื่อม API โหลด${reportLabel}`);
         }
         const selectedShift = guardDutyShift!;
         // Radio ต้องค้นหา A/B/C ของผลัดที่เลือกจริง ไม่สลับไปโหลดอีกผลัดเมื่อเกิด 409
@@ -1177,7 +1187,7 @@ export default function WorkRecordReportPlan({
           : null;
         if (cancelled) return;
         if (prepared && (!prepared.documentNo || !prepared.documentNo.trim())) {
-          throw new Error("Backend ไม่ส่งรหัสอ้างอิงเอกสารของรายงานตามแผน");
+          throw new Error(`Backend ไม่ส่งรหัสอ้างอิงเอกสารของ${reportLabel}`);
         }
         const serverDraft = prepared?.persistedDraft
           ? result.case === "A"
@@ -1634,7 +1644,7 @@ export default function WorkRecordReportPlan({
    */
   async function loadAndSwitchToGuardShift(toShift: GuardDutyShift): Promise<void> {
     const load = loadReportDataRef.current;
-    if (!load) throw new Error("ยังไม่ได้เชื่อม API โหลดรายงานตามแผน");
+    if (!load) throw new Error(`ยังไม่ได้เชื่อม API โหลด${reportLabel}`);
 
     const result = await load(toShift);
     if (!result || !["A", "B", "C"].includes(result.case)) {
@@ -1731,7 +1741,7 @@ export default function WorkRecordReportPlan({
   /** Save only the current shift, WITHOUT changing its guard_duty_shift. */
   async function saveCurrentGuardShiftBeforeSwitch(): Promise<void> {
     if (!draft.guardDutyShift) throw new Error("กรุณาเลือกผลัด รปภ. ก่อนบันทึก");
-    if (!onSave) throw new Error("ยังไม่ได้เชื่อม API บันทึกรายงานตามแผน");
+    if (!onSave) throw new Error(`ยังไม่ได้เชื่อม API บันทึก${reportLabel}`);
     if (saveInFlightRef.current || busy || loadingPrevious || checkingSavedShift ||
         savedShiftError || previousLoadError) {
       throw new Error("ระบบยังไม่พร้อมบันทึกข้อมูล กรุณาลองอีกครั้ง");
@@ -2348,6 +2358,8 @@ export default function WorkRecordReportPlan({
     kind: "save" | "checkout",
     siteRename?: { siteId: string; siteName: string },
   ): Promise<boolean> {
+    // Supplemental reports must never trigger the planned checkout flow.
+    if (isSupplemental && kind === "checkout") return false;
     if (!draft.guardDutyShift) {
       setMessage("กรุณาเลือกผลัดที่รปภ. ปฏิบัติงานก่อนบันทึกรายงาน");
       return false;
@@ -2534,7 +2546,7 @@ export default function WorkRecordReportPlan({
             draftBaselineRef.current = draftToSave;
             // Main-report save only; site-detail stage saves return earlier.
             if (!siteBackConfirmOpen) {
-              setReturnAfterMainSave(!siteRename && Boolean(onReturnToCheckpointAfterSave));
+              setReturnAfterMainSave(!siteRename && Boolean(returnAfterSave));
               setSaveSuccessOpen(true);
             }
             return true;
@@ -2565,7 +2577,7 @@ export default function WorkRecordReportPlan({
           );
           // Main-report save completes here; site stage saves return earlier.
           if (!siteBackConfirmOpen) {
-            setReturnAfterMainSave(!siteRename && Boolean(onReturnToCheckpointAfterSave));
+            setReturnAfterMainSave(!siteRename && Boolean(returnAfterSave));
             setSaveSuccessOpen(true);
           }
           return true;
@@ -2593,10 +2605,10 @@ export default function WorkRecordReportPlan({
   return (
     <main className="guts-bg">
       <div className="guts-home">
-        <section className={`guts-home-card ${styles.pageCard}`} aria-label="บันทึกรายงานตามแผน">
+        <section className={`guts-home-card ${styles.pageCard}`} aria-label={`บันทึก${reportLabel}`}>
           {/* ใช้ Header เดิมของ GUTS-ESS Phase 2 เท่านั้น */}
           <Header empCode={empCode} displayName={displayName} />
-          <h2 className={styles.pageTitle}>หน้าจอ - บันทึกรายงาน (ตามแผน)</h2>
+          <h2 className={styles.pageTitle}>หน้าจอ - บันทึกรายงาน ({isSupplemental ? "เสริม/ซ่อม" : "ตามแผน"})</h2>
           {(unitDisplay || routeLabel) && (
             <div className={styles.unitStatus}>
               {unitDisplay && <div>{unitDisplay}</div>}
@@ -2862,7 +2874,7 @@ export default function WorkRecordReportPlan({
             <button type="button" className={styles.primaryButton} disabled={formLocked} onClick={() => void save("save")}>
               บันทึกรายงาน
             </button>
-            {onSaveAndCheckout && (
+            {!isSupplemental && onSaveAndCheckout && (
               <button type="button" className={styles.checkoutButton} disabled={formLocked} onClick={() => void save("checkout")}>
                 บันทึกและออกงาน
               </button>
@@ -3005,11 +3017,11 @@ export default function WorkRecordReportPlan({
         open={saveSuccessOpen}
         message={siteDraftSuccess
           ? ""
-          : "ข้อมูลรายงานตามแผนถูกบันทึกเรียบร้อยแล้ว"}
+          : `ข้อมูล${reportLabel}ถูกบันทึกเรียบร้อยแล้ว`}
         onOk={() => {
           setSaveSuccessOpen(false);
           setSiteDraftSuccess(false);
-          if (returnAfterMainSave) onReturnToCheckpointAfterSave?.();
+          if (returnAfterMainSave) returnAfterSave?.();
         }}
       />
       <WorkReportSuccessModal

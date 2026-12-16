@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
   Check,
@@ -62,6 +62,9 @@ type PatrolReportEditTarget = Omit<PlannedReportHistoryItem, "workReportId"> & {
 type PatrolReportPageProps = {
   onBack: () => void;
   onEditPlannedReport?: (item: PatrolReportEditTarget) => void;
+  onEditOutsidePlanReport?: (item: PatrolReportEditTarget) => void;
+  isActive?: boolean;
+  refreshVersion?: number;
 };
 
 type FetchPatrolReportOptions = {
@@ -744,6 +747,17 @@ function canOpenPlannedReportForEdit(row: PatrolReportDisplayRow) {
     (status === "completed" || status === "in_progress");
 }
 
+function canOpenOutsidePlanReportForEdit(
+  row: PatrolReportDisplayRow,
+  employeeCode: string,
+) {
+  const status = getDisplayStatus(row);
+  const owner = String(row.employeeCode ?? row.employee_code ?? "").trim();
+  return row.reportPlanMode === "outside_plan" &&
+    (status === "completed" || status === "in_progress") &&
+    employeeCode.trim() !== "" && owner === employeeCode.trim();
+}
+
 function getReportStatusLabel(
   row: PatrolReportDisplayRow,
   status: ReportDisplayStatus,
@@ -1282,7 +1296,13 @@ function StatusIcon({
   );
 }
 
-export default function PatrolReportPage({ onBack, onEditPlannedReport }: PatrolReportPageProps) {
+export default function PatrolReportPage({
+  onBack,
+  onEditPlannedReport,
+  onEditOutsidePlanReport,
+  isActive = true,
+  refreshVersion = 0,
+}: PatrolReportPageProps) {
   // รหัสผู้สั่ง Export ต้องเป็นผู้ที่ Login อยู่จริง
   // ไม่ใช้ employeeCodeText เพราะเป็นเพียงตัวกรองข้อมูลรายบุคคล
   const authEmployee = useStore((state) => state.authEmployee);
@@ -1339,8 +1359,18 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
   const endDatePickerWrapRef = useRef<HTMLDivElement | null>(null);
   const downloadedExportJobIdRef = useRef<number | null>(null);
   const exportPollingInFlightRef = useRef(false);
+  const lastReportSearchRef = useRef<FetchPatrolReportOptions | null>(null);
+  const lastHandledRefreshVersionRef = useRef(refreshVersion);
+  const pageRef = useRef<HTMLElement | null>(null);
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const reportScrollRef = useRef<{
+    x: number;
+    y: number;
+    elements: Array<{ element: HTMLElement; top: number; left: number }>;
+  } | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [refreshingAfterSave, setRefreshingAfterSave] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportJob, setExportJob] =
     useState<PatrolReportExportJobResponse | null>(null);
@@ -1363,6 +1393,41 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
 
   const hasRequiredReportScope = hasSelectedDepartment && hasSelectedDivision;
 
+  // App hides this mounted page while the report form is open. Capture scroll
+  // before navigating, then restore it when the report list becomes visible.
+  const rememberReportScroll = useCallback(() => {
+    const elements = new Set<HTMLElement>();
+    if (tableWrapRef.current) elements.add(tableWrapRef.current);
+    for (let element = pageRef.current; element; element = element.parentElement) {
+      if (element !== document.scrollingElement) elements.add(element);
+    }
+    reportScrollRef.current = {
+      x: window.scrollX,
+      y: window.scrollY,
+      elements: Array.from(elements, (element) => ({
+        element, top: element.scrollTop, left: element.scrollLeft,
+      })),
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isActive || !reportScrollRef.current) return;
+    const snapshot = reportScrollRef.current;
+    reportScrollRef.current = null;
+    for (const { element, top, left } of snapshot.elements) {
+      if (!element.isConnected) continue;
+      element.scrollTop = top;
+      element.scrollLeft = left;
+    }
+    const scrollingElement = document.scrollingElement;
+    if (scrollingElement) {
+      scrollingElement.scrollTop = snapshot.y;
+      scrollingElement.scrollLeft = snapshot.x;
+    } else {
+      window.scrollTo(snapshot.x, snapshot.y);
+    }
+  }, [isActive]);
+
   const openPlannedReportForEdit = useCallback((row: PatrolReportDisplayRow) => {
     if (!onEditPlannedReport || !canOpenPlannedReportForEdit(row)) return;
 
@@ -1376,6 +1441,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
     const status = getDisplayStatus(row);
     if (status !== "completed" && status !== "in_progress") return;
 
+    rememberReportScroll();
     onEditPlannedReport({
       timeRecordId,
       workReportId,
@@ -1385,7 +1451,40 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
       checkout: row.checkOutDateTime ?? row.check_out_date_time ?? null,
       status,
     });
-  }, [onEditPlannedReport]);
+  }, [onEditPlannedReport, rememberReportScroll]);
+
+  const canEditReport = (row: PatrolReportDisplayRow) =>
+    row.reportPlanMode === "planned"
+      ? Boolean(onEditPlannedReport) && canOpenPlannedReportForEdit(row)
+      : Boolean(onEditOutsidePlanReport) &&
+        canOpenOutsidePlanReportForEdit(row, requestedBy);
+
+  const openReportForEdit = (row: PatrolReportDisplayRow) => {
+    if (!isActive || loading) return;
+    if (row.reportPlanMode === "planned") {
+      openPlannedReportForEdit(row);
+      return;
+    }
+    if (!onEditOutsidePlanReport || !canOpenOutsidePlanReportForEdit(row, requestedBy)) return;
+    const { timeRecordId, workReportId } = getExistingReportIds(row);
+    if (timeRecordId === null) {
+      alert("ไม่พบ time_record_id ของรายการนี้ใน /reports/patrol กรุณาตรวจสอบ Backend");
+      return;
+    }
+    const status = getDisplayStatus(row);
+    if (status !== "completed" && status !== "in_progress") return;
+    rememberReportScroll();
+    setActiveDatePicker(null);
+    onEditOutsidePlanReport({
+      timeRecordId,
+      workReportId,
+      documentNo: row.documentNo ?? row.document_no ?? "",
+      locationName: row.siteName,
+      checkin: row.checkInDateTime ?? row.check_in_date_time ?? row.check_in_datetime ?? null,
+      checkout: row.checkOutDateTime ?? row.check_out_date_time ?? row.check_out_datetime ?? null,
+      status,
+    });
+  };
 
   const handleOpenImagePreview = useCallback(
     (imageUrl: string, title: string) => {
@@ -1420,18 +1519,21 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
   }, []);
 
   const fetchPatrolReport = useCallback(
-    async ({
-      startDate,
-      endDate,
-      shiftValue,
-      planModes,
-      searchText,
-      departmentIdText,
-      divisionIdText,
-      routeIdText,
-      locationIdText,
-      employeeCodeText,
-    }: FetchPatrolReportOptions) => {
+    async (options: FetchPatrolReportOptions, preserveView = false) => {
+      lastReportSearchRef.current = options;
+      const {
+        startDate,
+        endDate,
+        shiftValue,
+        planModes,
+        searchText,
+        departmentIdText,
+        divisionIdText,
+        routeIdText,
+        locationIdText,
+        employeeCodeText,
+      } = options;
+      setRefreshingAfterSave(preserveView);
       setLoading(true);
       setEmptyErrorMessage(null);
 
@@ -1496,11 +1598,14 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
           }),
         );
 
+        // A filter reset during the request must not restore an old search.
+        if (lastReportSearchRef.current !== options) return;
         setPatrolRows(rowsByMode.flat());
-        setExpandedId(null);
+        if (!preserveView) setExpandedId(null);
         setEmptyReason("no_data");
       } catch (err) {
         console.error(err);
+        if (lastReportSearchRef.current !== options) return;
         setPatrolRows([]);
 
         if (isNeedFilterApiError(err)) {
@@ -1511,6 +1616,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
           setEmptyErrorMessage("ไม่สามารถโหลดข้อมูลรายงานสายตรวจได้");
         }
       } finally {
+        setRefreshingAfterSave(false);
         setLoading(false);
       }
     },
@@ -1520,6 +1626,15 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
   useEffect(() => {
     void fetchFilterOptions();
   }, [fetchFilterOptions]);
+
+  // App increments refreshVersion only after a confirmed server-side save.
+  // Keep pending changes while hidden; returning without saving does not fetch.
+  useEffect(() => {
+    if (!isActive || refreshVersion === lastHandledRefreshVersionRef.current) return;
+    lastHandledRefreshVersionRef.current = refreshVersion;
+    const lastSearch = lastReportSearchRef.current;
+    if (lastSearch) void fetchPatrolReport(lastSearch, true);
+  }, [isActive, refreshVersion, fetchPatrolReport]);
 
   useEffect(() => {
     if (
@@ -1850,6 +1965,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
 
     setPlanModes(nextPlanModes);
 
+    lastReportSearchRef.current = null;
     setPatrolRows([]);
     setExpandedId(null);
     setEmptyReason("need_filter");
@@ -1859,6 +1975,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
   const handlePersonnelModeChange = (mode: Exclude<PersonnelMode, null>) => {
     setPersonnelMode(mode);
     setEmployeeCodeText(DEFAULT_EMPLOYEE_CODE_TEXT);
+    lastReportSearchRef.current = null;
     setPatrolRows([]);
     setExpandedId(null);
     setEmptyReason("need_filter");
@@ -1868,6 +1985,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
   const handleEmployeeCodeChange = (value: string) => {
     setPersonnelMode("other");
     setEmployeeCodeText(value);
+    lastReportSearchRef.current = null;
     setPatrolRows([]);
     setExpandedId(null);
     setEmptyReason("need_filter");
@@ -1875,7 +1993,9 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
   };
 
   const handleSearch = () => {
+    if (loading) return;
     if (personnelMode === "self" && !selectedEmployeeCode) {
+      lastReportSearchRef.current = null;
       setPatrolRows([]);
       setExpandedId(null);
       setEmptyReason("error");
@@ -1884,6 +2004,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
     }
 
     if (!hasSelectedPlanMode) {
+      lastReportSearchRef.current = null;
       setPatrolRows([]);
       setExpandedId(null);
       setEmptyReason("error");
@@ -1892,6 +2013,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
     }
 
     if (!hasRequiredReportScope) {
+      lastReportSearchRef.current = null;
       setPatrolRows([]);
       setExpandedId(null);
       setEmptyReason("need_filter");
@@ -1903,6 +2025,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
     const endDate = parseYYYYMMDD(endDateValue);
 
     if (startDate && endDate && startDate > endDate) {
+      lastReportSearchRef.current = null;
       setPatrolRows([]);
       setExpandedId(null);
       setEmptyReason("error");
@@ -1947,6 +2070,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
     setActiveDatePicker(null);
     setPreviewImage(null);
 
+    lastReportSearchRef.current = null;
     setPatrolRows([]);
     setEmptyReason("need_filter");
     setEmptyErrorMessage(null);
@@ -2197,7 +2321,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
   };
 
   return (
-    <main className={styles.page}>
+    <main ref={pageRef} className={styles.page}>
       <div className={styles.shell}>
         <header className={styles.desktopHeaderRow}>
           <div className={styles.titleWrap}>
@@ -2263,6 +2387,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                 setEmployeeCodeText(DEFAULT_EMPLOYEE_CODE_TEXT);
                 setShiftValue(DEFAULT_SHIFT_VALUE);
                 setStatusValue(DEFAULT_STATUS_VALUE);
+                lastReportSearchRef.current = null;
                 setPatrolRows([]);
                 setExpandedId(null);
                 setEmptyReason("need_filter");
@@ -2294,6 +2419,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                 setRouteIdText(DEFAULT_ROUTE_ID_TEXT);
                 setLocationIdText(DEFAULT_LOCATION_ID_TEXT);
                 setEmployeeCodeText(DEFAULT_EMPLOYEE_CODE_TEXT);
+                lastReportSearchRef.current = null;
                 setPatrolRows([]);
                 setExpandedId(null);
                 setEmptyReason("need_filter");
@@ -2325,6 +2451,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                 setRouteIdText(event.target.value);
                 setLocationIdText(DEFAULT_LOCATION_ID_TEXT);
                 setEmployeeCodeText(DEFAULT_EMPLOYEE_CODE_TEXT);
+                lastReportSearchRef.current = null;
                 setPatrolRows([]);
                 setExpandedId(null);
                 setEmptyReason("need_filter");
@@ -2352,6 +2479,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
               onChange={(event) => {
                 setLocationIdText(event.target.value);
                 setEmployeeCodeText(DEFAULT_EMPLOYEE_CODE_TEXT);
+                lastReportSearchRef.current = null;
                 setPatrolRows([]);
                 setExpandedId(null);
                 setEmptyReason("need_filter");
@@ -2586,6 +2714,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                 value={searchText}
                 onChange={(event) => {
                   setSearchText(event.target.value);
+                  lastReportSearchRef.current = null;
                   setPatrolRows([]);
                   setExpandedId(null);
                   setEmptyReason("need_filter");
@@ -2647,7 +2776,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
               </button>
             </div>
 
-            <div className={styles.tableWrap}>
+            <div ref={tableWrapRef} className={styles.tableWrap}>
               <table className={styles.table}>
                 <thead>
                   <tr>
@@ -2669,7 +2798,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                 </thead>
 
                 <tbody>
-                  {loading ? (
+                  {loading && !refreshingAfterSave ? (
                     <tr>
                       <td colSpan={14}>กำลังโหลดข้อมูล...</td>
                     </tr>
@@ -2698,7 +2827,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                       const checkInDateTimeText = getCheckInDateTimeText(row);
                       const checkOutDateTimeText = getCheckOutDateTimeText(row);
 
-                      const canEdit = Boolean(onEditPlannedReport) && canOpenPlannedReportForEdit(row);
+                      const canEdit = canEditReport(row);
                       return (
                         <tr
                           key={makeReactKey(
@@ -2715,8 +2844,8 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                               <button
                                 type="button"
                                 className={styles.reportEditLink}
-                                onClick={() => openPlannedReportForEdit(row)}
-                                aria-label={`เปิดแก้ไขรายงานตามแผน ${contractText}`}
+                                onClick={() => openReportForEdit(row)}
+                                aria-label={`เปิดแก้ไขรายงาน${row.reportPlanMode === "planned" ? "ตามแผน" : "ติดตาม/มอบหมาย"} ${contractText}`}
                               >
                                 {contractText}
                               </button>
@@ -2727,8 +2856,8 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                               <button
                                 type="button"
                                 className={styles.reportEditLink}
-                                onClick={() => openPlannedReportForEdit(row)}
-                                aria-label={`เปิดแก้ไขรายงานตามแผน ${row.siteName}`}
+                                onClick={() => openReportForEdit(row)}
+                                aria-label={`เปิดแก้ไขรายงาน${row.reportPlanMode === "planned" ? "ตามแผน" : "ติดตาม/มอบหมาย"} ${row.siteName}`}
                               >
                                 {row.siteName}
                               </button>
@@ -2860,7 +2989,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
           </div>
 
           <div className={styles.mobileList}>
-            {loading ? (
+            {loading && !refreshingAfterSave ? (
               <p className={styles.mobileFooter}>กำลังโหลดข้อมูล...</p>
             ) : filteredRows.length === 0 ? (
               <EmptyReportState title={emptyTitle} hint={emptyHint} />
@@ -2875,7 +3004,7 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                   index,
                 );
                 const isExpanded = expandedId === mobileRowKey;
-                const canEdit = Boolean(onEditPlannedReport) && canOpenPlannedReportForEdit(row);
+                const canEdit = canEditReport(row);
                 const status = getDisplayStatus(row);
                 const reservedBy = getReservedBy(row);
                 const takeoverBy = getTakeoverBy(row);
@@ -2920,9 +3049,9 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                                 className={styles.reportEditLink}
                                 onClick={(event) => {
                                   event.stopPropagation();
-                                  openPlannedReportForEdit(row);
+                                  openReportForEdit(row);
                                 }}
-                                aria-label={`เปิดแก้ไขรายงานตามแผน ${contractText}`}
+                                aria-label={`เปิดแก้ไขรายงาน${row.reportPlanMode === "planned" ? "ตามแผน" : "ติดตาม/มอบหมาย"} ${contractText}`}
                               >
                                 {contractText}
                               </button>
@@ -2937,9 +3066,9 @@ export default function PatrolReportPage({ onBack, onEditPlannedReport }: Patrol
                               className={styles.reportEditLink}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                openPlannedReportForEdit(row);
+                                openReportForEdit(row);
                               }}
-                              aria-label={`เปิดแก้ไขรายงานตามแผน ${row.siteName}`}
+                              aria-label={`เปิดแก้ไขรายงาน${row.reportPlanMode === "planned" ? "ตามแผน" : "ติดตาม/มอบหมาย"} ${row.siteName}`}
                             >
                               {row.siteName}
                             </button>

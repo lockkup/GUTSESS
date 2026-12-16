@@ -27,6 +27,8 @@ import FaceProfiles from "./pages/FaceProfiles";
 import PatrolAreaInfoPage from "./pages/PatrolAreaInfo";
 import PatrolAreaInfoModal, {
   type PatrolAreaInfoModalLocation,
+  type PatrolAreaInfoDetailsUpdatePayload,
+  type PatrolAreaInfoUpdateContext,
 } from "./components/PatrolAreaInfoModal";
 import OutOfAreaModal from "./components/OutOfAreaModal";
 import LoadingModal from "./components/LoadingModal";
@@ -57,6 +59,7 @@ type Route =
   | "locationSelect"
   | "workRecordReport"
   | "recorPlan"
+  | "supplementalReport"
   | "checkInOut"
   | "patrolReport"
   | "inspectionSummary"
@@ -82,6 +85,12 @@ type SelectedAttendanceLocation = {
   locationName: string;
   hasOpenRecord: boolean;
   openTimeRecordId: number | null;
+};
+type PatrolOutsideReportContext = {
+  timeRecordId: number;
+  workReportId: number;
+  contractCode: string | null;
+  locationName: string;
 };
 type SelectedCheckpoint = {
   assignmentId: number;
@@ -145,11 +154,33 @@ type SiteLocationMapResponse = {
   contract_code?: string | null;
   location_name?: string | null;
   location_detail?: string | null;
+  supervisor?: string | null;
+  telephone?: string | null;
+  liability_amount?: string | null;
+  is_active?: boolean;
+  mark_flag?: boolean;
   latitude: number | string | null;
   longitude: number | string | null;
   radius_meter?: number | string | null;
   grace_meter?: number | string | null;
   updated_at?: string | null;
+};
+type AttendanceHistoryPatrolAreaRow = {
+  location_id: number;
+  department_id: number;
+  division_id: number;
+  routes_id: number;
+};
+type AttendanceHistoryDetailsUpdateResponse = {
+  location_id: number;
+  department_id: number;
+  division_id: number;
+  route_id: number;
+  location_detail: string | null;
+  supervisor: string | null;
+  telephone: string | null;
+  liability_amount: string | null;
+  updated_at: string;
 };
 type PatrolAreaInfo = {
   fieldName: string;
@@ -172,6 +203,44 @@ const AUTH_EXPIRES_AT_KEY = "auth_expires_at";
 const EMP_CODE_KEY = "emp_code";
 const DISPLAY_NAME_KEY = "display_name";
 const APP_ROUTE_KEY = "app_route";
+// Report navigation belongs to the current tab, not to other open tabs.
+const APP_WORK_REPORT_CONTEXT_KEY = "app_work_report_context";
+type WorkReportRestoreContext = {
+  employeeCode: string;
+  timeRecordId: number;
+  parent: "locationSelect" | "patrolReport";
+  location: SelectedAttendanceLocation | null;
+  patrol: PatrolOutsideReportContext | null;
+};
+
+function clearWorkReportRestoreContext() {
+  try { sessionStorage.removeItem(APP_WORK_REPORT_CONTEXT_KEY); }
+  catch (error) { console.error("clearWorkReportRestoreContext error:", error); }
+}
+
+function loadWorkReportRestoreContext(employeeCode: string): WorkReportRestoreContext | null {
+  try {
+    const raw = sessionStorage.getItem(APP_WORK_REPORT_CONTEXT_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as WorkReportRestoreContext;
+    if (value.employeeCode !== employeeCode || !Number.isSafeInteger(value.timeRecordId) ||
+        value.timeRecordId <= 0 ||
+        (value.parent !== "locationSelect" && value.parent !== "patrolReport") ||
+        (value.parent === "locationSelect" && (!value.location || value.patrol ||
+          !Number.isSafeInteger(value.location.locationId) || value.location.locationId <= 0)) ||
+        (value.parent === "patrolReport" && (!value.patrol ||
+          value.patrol.timeRecordId !== value.timeRecordId ||
+          !Number.isSafeInteger(value.patrol.workReportId) || value.patrol.workReportId <= 0))) {
+      clearWorkReportRestoreContext();
+      return null;
+    }
+    return value;
+  } catch (error) {
+    console.error("loadWorkReportRestoreContext error:", error);
+    clearWorkReportRestoreContext();
+    return null;
+  }
+}
 const APP_CHECK_IN_OUT_MODE_KEY = "app_check_in_out_mode";
 const APP_ATTENDANCE_LOCATIONS_KEY = "app_attendance_locations";
 const APP_SELECTED_ATTENDANCE_LOCATION_KEY =
@@ -184,6 +253,7 @@ const RESTORABLE_ROUTES: Route[] = [
   "home",
   "checkpoint",
   "locationSelect",
+  "workRecordReport",
   "checkInOut",
   "patrolReport",
   "inspectionSummary",
@@ -224,6 +294,7 @@ function isInitialAuthExpired(): boolean {
   return Date.now() > expiresAt;
 }
 function clearInitialAuthSession() {
+  clearWorkReportRestoreContext();
   localStorage.removeItem(AUTH_EMPLOYEE_KEY);
   localStorage.removeItem(AUTH_TOKEN_KEY);
   localStorage.removeItem(ACCESS_TOKEN_KEY);
@@ -347,6 +418,8 @@ function loadInitialRoute(): Route {
       ? "checkpoint"
       : "checkInOut";
   }
+  // A report requires a valid tab-specific context; never restore a bare route.
+  if (rawRoute === "workRecordReport") return "locationSelect";
   if (rawRoute && RESTORABLE_ROUTES.includes(rawRoute as Route)) {
     return rawRoute as Route;
   }
@@ -605,13 +678,18 @@ const PLANNED_STAGE_STORE = "site-stages";
 
 type LocalPlannedStage = PersistedSiteDraft & { key: string };
 
-function plannedStageKey(timeRecordId: number, employeeCode: string, shift: GuardDutyShift): string {
+function plannedStageKey(
+  timeRecordId: number,
+  employeeCode: string,
+  shift: GuardDutyShift,
+  mode: "planned" | "supplemental" = "planned",
+): string {
   const employee = employeeCode.trim();
   if (!Number.isSafeInteger(timeRecordId) || timeRecordId <= 0 || !employee ||
       (shift !== "day" && shift !== "night")) {
     throw new Error("ข้อมูลพนักงาน รายการเข้าตรวจ หรือผลัดสำหรับแบบร่างไม่ถูกต้อง");
   }
-  return `planned:${timeRecordId}:${employee}:${shift}`;
+  return `${mode}:${timeRecordId}:${employee}:${shift}`;
 }
 
 function openPlannedStageDb(): Promise<IDBDatabase> {
@@ -785,10 +863,29 @@ export default function App() {
         displayName: getEmployeeDisplayName(authEmployee),
       }
       : loadInitialAppAuth();
+  const [initialWorkReportRestore] = useState(() =>
+    initialAppAuth ? loadWorkReportRestoreContext(initialAppAuth.employeeCode) : null,
+  );
+  const [isRestoringWorkReport, setIsRestoringWorkReport] = useState(
+    initialWorkReportRestore !== null,
+  );
   const [stack, setStack] = useState<Route[]>(() =>
-    initialAppAuth ? [loadInitialRoute()] : ["login"],
+    initialAppAuth
+      ? initialWorkReportRestore
+        ? ["home", initialWorkReportRestore.parent, "workRecordReport"]
+        : [loadInitialRoute()]
+      : ["login"],
   );
   const route = stack[stack.length - 1];
+  // Keep PatrolReport mounted only within its own planned-edit flow.
+  const patrolReportIndex = stack.lastIndexOf("patrolReport");
+  const isPatrolPlannedFlow = patrolReportIndex >= 0 &&
+    stack[patrolReportIndex + 1] === "recorPlan" &&
+    (route === "recorPlan" || route === "faceVerify");
+  const [patrolReportRefreshVersion, setPatrolReportRefreshVersion] = useState(0);
+  const markPatrolReportChanged = () => setPatrolReportRefreshVersion((version) => version + 1);
+  const currentRouteRef = useRef(route);
+  currentRouteRef.current = route;
   useEffect(() => {
     saveCurrentRoute(route);
   }, [route]);
@@ -845,11 +942,108 @@ export default function App() {
   >([]);
   const [selectedWorkRecordTimeRecordId, setSelectedWorkRecordTimeRecordId] =
     useState<number | null>(null);
+  const [patrolOutsideReport, setPatrolOutsideReport] =
+    useState<PatrolOutsideReportContext | null>(null);
+  // Restore only after read-only Backend checks; do not mount the report early.
+  useEffect(() => {
+    if (!isRestoringWorkReport || !initialWorkReportRestore || route !== "workRecordReport") return;
+    const context = initialWorkReportRestore;
+    let active = true;
+    async function restore() {
+      try {
+        if (!empCode || empCode !== context.employeeCode) throw new Error("เซสชันผู้ใช้งานเปลี่ยนไป");
+        const record = await timeRecordService.getTimeRecordById(context.timeRecordId);
+        if (record.time_record_id !== context.timeRecordId || record.employee_code !== empCode ||
+            !record.checkin || ("shift_id" in record && record.shift_id != null)) {
+          throw new Error("รายการลงเวลาไม่ตรงกับรายงานเดิม");
+        }
+        const report = await workReportService.getSupplementalReportByTimeRecordId(context.timeRecordId, empCode);
+        if (report.time_record_id !== context.timeRecordId || report.report_type !== "unplanned" ||
+            report.report_status !== "active" || !report.is_active || report.mark_flag ||
+            !report.document_no?.trim() || !Number.isSafeInteger(report.work_report_id) || report.work_report_id <= 0 ||
+            (context.patrol && report.work_report_id !== context.patrol.workReportId)) {
+          throw new Error("รายงานเดิมไม่พร้อมแก้ไข");
+        }
+        const locationId = record.checkin_location_id ?? record.checkout_location_id;
+        if (!locationId || (context.parent === "locationSelect" && locationId !== context.location?.locationId)) {
+          throw new Error("หน่วยงานไม่ตรงกับรายการลงเวลาเดิม");
+        }
+        const location = await api.get<SiteLocationMapResponse>(`/site-locations/${locationId}`);
+        if (location.location_id !== locationId || !location.location_name?.trim()) {
+          throw new Error("ไม่พบข้อมูลหน่วยงานเดิม");
+        }
+        if (!active || currentRouteRef.current !== "workRecordReport") return;
+        if (context.parent === "patrolReport") {
+          setPatrolOutsideReport({
+            timeRecordId: context.timeRecordId,
+            workReportId: report.work_report_id,
+            contractCode: location.contract_code ?? null,
+            locationName: location.location_name.trim(),
+          });
+        } else {
+          setSelectedAttendanceLocation({
+            locationId,
+            contractCode: location.contract_code ?? null,
+            locationName: location.location_name.trim(),
+            hasOpenRecord: !record.checkout,
+            openTimeRecordId: record.checkout ? null : context.timeRecordId,
+          });
+          setPatrolOutsideReport(null);
+        }
+        setSelectedWorkRecordTimeRecordId(context.timeRecordId);
+        setIsRestoringWorkReport(false);
+      } catch (error) {
+        if (!active || currentRouteRef.current !== "workRecordReport") return;
+        console.error("restoreWorkRecordReport error:", error);
+        clearWorkReportRestoreContext();
+        setSelectedWorkRecordTimeRecordId(null);
+        setPatrolOutsideReport(null);
+        setStack(["home", context.parent]);
+        setIsRestoringWorkReport(false);
+        alert("ไม่สามารถเปิดรายงานเดิมหลังรีเฟรชได้ กรุณาเลือกรายงานใหม่");
+      }
+    }
+    void restore();
+    return () => { active = false; };
+  }, [isRestoringWorkReport, initialWorkReportRestore, route, empCode]);
+
+  useEffect(() => {
+    if (isRestoringWorkReport) return;
+    if ((route !== "workRecordReport" && route !== "supplementalReport") ||
+        selectedWorkRecordTimeRecordId === null || !empCode) {
+      clearWorkReportRestoreContext();
+      return;
+    }
+    if (!patrolOutsideReport && !selectedAttendanceLocation) {
+      clearWorkReportRestoreContext();
+      return;
+    }
+    const context: WorkReportRestoreContext = {
+      employeeCode: empCode,
+      timeRecordId: selectedWorkRecordTimeRecordId,
+      parent: patrolOutsideReport ? "patrolReport" : "locationSelect",
+      location: patrolOutsideReport ? null : selectedAttendanceLocation,
+      patrol: patrolOutsideReport,
+    };
+    try { sessionStorage.setItem(APP_WORK_REPORT_CONTEXT_KEY, JSON.stringify(context)); }
+    catch (error) { console.error("saveWorkReportRestoreContext error:", error); }
+  }, [route, empCode, selectedWorkRecordTimeRecordId, selectedAttendanceLocation,
+      patrolOutsideReport, isRestoringWorkReport]);
+  const openingOutsideReportRef = useRef(false);
   const [historyMapOpen, setHistoryMapOpen] = useState(false);
   const [historyMapLoading, setHistoryMapLoading] = useState(false);
   const [historyMapError, setHistoryMapError] = useState<string | null>(null);
   const [historyMapLocation, setHistoryMapLocation] =
     useState<PatrolAreaInfoModalLocation | null>(null);
+  const historyMapRequestRef = useRef(0);
+  useEffect(() => {
+    // Never retain a history-map edit across navigation or a login change.
+    historyMapRequestRef.current += 1;
+    setHistoryMapOpen(false);
+    setHistoryMapLoading(false);
+    setHistoryMapError(null);
+    setHistoryMapLocation(null);
+  }, [route, empCode]);
   const [outOfAreaModalOpen, setOutOfAreaModalOpen] = useState(false);
   const [isCheckingAttendanceLocation, setIsCheckingAttendanceLocation] = useState(false);
   const [isCheckingPlannedCheckoutLocation, setIsCheckingPlannedCheckoutLocation] = useState(false);
@@ -1020,6 +1214,8 @@ export default function App() {
     setLastOutAt(null);
   }
   function clearAttendanceLocationState() {
+    clearWorkReportRestoreContext();
+    setIsRestoringWorkReport(false);
     localStorage.removeItem(APP_ATTENDANCE_LOCATIONS_KEY);
     localStorage.removeItem(APP_SELECTED_ATTENDANCE_LOCATION_KEY);
     localStorage.removeItem(APP_ATTENDANCE_HISTORY_DATE_KEY);
@@ -1028,6 +1224,7 @@ export default function App() {
     setBusyAttendanceLocationId(null);
     setAttendanceHistoryItems([]);
     setSelectedWorkRecordTimeRecordId(null);
+    setPatrolOutsideReport(null);
   }
   function updateAttendanceLocationOpenRecord(
     locationId: number,
@@ -1305,9 +1502,65 @@ export default function App() {
       setBusyAttendanceLocationId(null);
     }
   }
+  function closeAttendanceHistoryMap() {
+    historyMapRequestRef.current += 1;
+    setHistoryMapOpen(false);
+    setHistoryMapLoading(false);
+    setHistoryMapLocation(null);
+    setHistoryMapError(null);
+  }
+
+  async function resolveAttendanceHistoryMapContext(
+    locationId: number,
+    contractCode: string,
+    isCurrent: () => boolean,
+  ): Promise<PatrolAreaInfoUpdateContext | null> {
+    if (!contractCode || !Number.isSafeInteger(locationId) || locationId <= 0) {
+      return null;
+    }
+    // Exact contract filter, then exact location_id. Never infer the route
+    // from the logged-in employee or use the first match of an ambiguous site.
+    const pageSize = 20;
+    const matches = new Map<string, PatrolAreaInfoUpdateContext>();
+    for (let page = 0; page < 100; page += 1) {
+      if (!isCurrent()) return null;
+      const query = new URLSearchParams({
+        contract_code: contractCode,
+        skip: String(page * pageSize),
+        limit: String(pageSize),
+      });
+      const rows = await api.get<AttendanceHistoryPatrolAreaRow[]>(
+        `/patrol-areas/search?${query.toString()}`,
+      );
+      if (!isCurrent() || !Array.isArray(rows)) return null;
+      for (const row of rows) {
+        if (row.location_id !== locationId) continue;
+        const context = {
+          locationId,
+          departmentId: row.department_id,
+          divisionId: row.division_id,
+          routeId: row.routes_id,
+        };
+        if (!Object.values(context).every((id) => Number.isSafeInteger(id) && id > 0)) {
+          return null;
+        }
+        matches.set(JSON.stringify(context), context);
+        if (matches.size > 1) return null;
+      }
+      if (rows.length < pageSize) {
+        return matches.size === 1 ? Array.from(matches.values())[0] : null;
+      }
+    }
+    // An incomplete search cannot establish an unambiguous context.
+    return null;
+  }
+
   async function openAttendanceHistoryMap(
     item: AttendanceHistoryItem,
   ) {
+    const request = ++historyMapRequestRef.current;
+    const isCurrent = () => historyMapRequestRef.current === request &&
+      currentRouteRef.current === "locationSelect";
     setHistoryMapOpen(true);
     setHistoryMapLoading(true);
     setHistoryMapError(null);
@@ -1316,6 +1569,7 @@ export default function App() {
       const record = await timeRecordService.getTimeRecordById(
         item.timeRecordId,
       );
+      if (!isCurrent()) return;
       const locationId =
         record.checkin_location_id ??
         record.checkout_location_id ??
@@ -1326,7 +1580,11 @@ export default function App() {
       const location = await api.get<SiteLocationMapResponse>(
         `/site-locations/${locationId}`,
       );
-      setHistoryMapLocation({
+      if (!isCurrent()) return;
+      if (location.location_id !== locationId) {
+        throw new Error("ข้อมูลหน่วยงานไม่ตรงกับรายการลงเวลาเดิม");
+      }
+      const mapLocation: PatrolAreaInfoModalLocation = {
         locationId: location.location_id,
         contractCode:
           location.contract_code ??
@@ -1336,13 +1594,38 @@ export default function App() {
           location.location_name?.trim() ||
           item.locationName,
         locationDetail: location.location_detail ?? null,
+        supervisor: location.supervisor ?? null,
+        telephone: location.telephone ?? null,
+        liabilityAmount: location.liability_amount ?? null,
         latitude: location.latitude,
         longitude: location.longitude,
         radiusMeter: location.radius_meter ?? null,
         graceMeter: location.grace_meter ?? null,
         updatedAt: location.updated_at ?? null,
-      });
+      };
+      // Missing fields are not equivalent to null: do not allow saving a
+      // partially loaded record, which could erase existing details.
+      const detailsLoaded = [
+        location.location_detail, location.supervisor,
+        location.telephone, location.liability_amount,
+      ].every((value) => value === null || typeof value === "string");
+      if (empCode && record.employee_code === empCode &&
+          record.time_record_id === item.timeRecordId &&
+          detailsLoaded && location.is_active === true && location.mark_flag === false) {
+        try {
+          const context = await resolveAttendanceHistoryMapContext(
+            locationId, location.contract_code?.trim() ?? "", isCurrent,
+          );
+          if (!isCurrent()) return;
+          if (context) Object.assign(mapLocation, context);
+        } catch (error) {
+          // Keep the map available read-only if the current route lookup fails.
+          console.error("resolveAttendanceHistoryMapContext error:", error);
+        }
+      }
+      if (isCurrent()) setHistoryMapLocation(mapLocation);
     } catch (error) {
+      if (!isCurrent()) return;
       console.error("openAttendanceHistoryMap error:", error);
       setHistoryMapError(
         error instanceof Error
@@ -1350,8 +1633,65 @@ export default function App() {
           : "ไม่สามารถโหลดข้อมูลแผนที่ได้",
       );
     } finally {
-      setHistoryMapLoading(false);
+      if (isCurrent()) setHistoryMapLoading(false);
     }
+  }
+
+  async function updateAttendanceHistoryMapDetails(
+    payload: PatrolAreaInfoDetailsUpdatePayload,
+  ): Promise<void> {
+    const employeeCode = empCode.trim();
+    const selected = historyMapLocation;
+    const request = historyMapRequestRef.current;
+    if (!employeeCode || !historyMapOpen || historyMapLoading || historyMapError ||
+        currentRouteRef.current !== "locationSelect" || !selected ||
+        ![payload.locationId, payload.departmentId, payload.divisionId, payload.routeId]
+          .every((id) => Number.isSafeInteger(id) && id > 0) ||
+        selected.locationId !== payload.locationId ||
+        selected.departmentId !== payload.departmentId ||
+        selected.divisionId !== payload.divisionId ||
+        selected.routeId !== payload.routeId) {
+      throw new Error("ข้อมูลหน่วยงานเปลี่ยนแปลงแล้ว กรุณาปิดและเปิดข้อมูลหน่วยงานใหม่");
+    }
+
+    // Existing details-only API: never send GPS coordinates or radius.
+    const response = await api.post<AttendanceHistoryDetailsUpdateResponse>(
+      "/patrol-areas/update-details",
+      {
+        employee_code: employeeCode,
+        location_id: payload.locationId,
+        department_id: payload.departmentId,
+        division_id: payload.divisionId,
+        route_id: payload.routeId,
+        location_detail: payload.locationDetail.trim() || null,
+        supervisor: payload.supervisor.trim() || null,
+        telephone: payload.telephone.trim() || null,
+        liability_amount: payload.liabilityAmount.trim() || null,
+      },
+    );
+    if (response.location_id !== payload.locationId ||
+        response.department_id !== payload.departmentId ||
+        response.division_id !== payload.divisionId ||
+        response.route_id !== payload.routeId) {
+      throw new Error("ข้อมูลที่ Backend ส่งกลับไม่ตรงกับหน่วยงานที่เลือก");
+    }
+    if (historyMapRequestRef.current !== request ||
+        currentRouteRef.current !== "locationSelect") return;
+    // Reflect the saved values without touching attendance records or GPS.
+    setHistoryMapLocation((current) => current &&
+      current.locationId === payload.locationId &&
+      current.departmentId === payload.departmentId &&
+      current.divisionId === payload.divisionId &&
+      current.routeId === payload.routeId
+      ? {
+          ...current,
+          locationDetail: response.location_detail,
+          supervisor: response.supervisor,
+          telephone: response.telephone,
+          liabilityAmount: response.liability_amount,
+          updatedAt: response.updated_at,
+        }
+      : current);
   }
   async function openAttendanceHistoryItem(
     item: AttendanceHistoryItem,
@@ -2043,6 +2383,7 @@ export default function App() {
         setOpenTimeRecord(null);
         setLastInAt(updated.checkin ?? null);
         setLastOutAt(updated.checkout ?? null);
+        if (isPatrolPlannedFlow) markPatrolReportChanged();
       }
     } catch (error) {
       console.error("onFaceConfirm error:", error);
@@ -2108,6 +2449,57 @@ export default function App() {
         : ["checkpoint", "recorPlan"];
     });
     return true;
+  }
+
+  /** เปิดรายงานนอกแผนเดิมจาก PatrolReport โดยไม่ลงเวลาใหม่ */
+  async function openPatrolOutsideReport(item: {
+    timeRecordId: number;
+    workReportId: number | null;
+    status: string;
+  }): Promise<void> {
+    if (openingOutsideReportRef.current) return;
+    if (item.status !== "completed" && item.status !== "in_progress") {
+      throw new Error("สถานะรายงานนี้ไม่อนุญาตให้แก้ไข");
+    }
+    if (!Number.isSafeInteger(item.timeRecordId) || item.timeRecordId <= 0) {
+      throw new Error("ไม่พบรหัสรายการลงเวลาที่ถูกต้อง");
+    }
+    if (!empCode.trim()) throw new Error("กรุณาเข้าสู่ระบบใหม่");
+    openingOutsideReportRef.current = true;
+    try {
+      const record = await timeRecordService.getTimeRecordById(item.timeRecordId);
+      if (record.time_record_id !== item.timeRecordId || record.employee_code !== empCode || !record.checkin) {
+        throw new Error("ไม่สามารถเปิดรายงานของพนักงานคนอื่น หรือรายการที่ยังไม่ได้ลงเวลาเข้า");
+      }
+      // Read-only endpoint: validates ownership and the existing active
+      // unplanned header, even if there is no saved supplemental activity yet.
+      const report = await workReportService.getSupplementalReportByTimeRecordId(item.timeRecordId, empCode);
+      validateSupplementalHeader(report, item.timeRecordId);
+      if (item.workReportId !== null && item.workReportId !== report.work_report_id) {
+        throw new Error("รหัสรายงานไม่ตรงกับรายการที่เลือก");
+      }
+      const locationId = record.checkin_location_id ?? record.checkout_location_id;
+      if (!locationId) throw new Error("ไม่พบหน่วยงานของรายการลงเวลา");
+      const location = await api.get<SiteLocationMapResponse>(`/site-locations/${locationId}`);
+      if (location.location_id !== locationId || !location.location_name?.trim()) {
+        throw new Error("ไม่พบข้อมูลหน่วยงานที่ตรงกับรายการลงเวลา");
+      }
+      // Do not navigate after the user has left the report screen.
+      if (currentRouteRef.current !== "patrolReport") return;
+      if (useStore.getState().authEmployee?.employee_code !== empCode) {
+        throw new Error("เซสชันผู้ใช้งานเปลี่ยนไป กรุณาเปิดรายงานใหม่");
+      }
+      setPatrolOutsideReport({
+        timeRecordId: item.timeRecordId,
+        workReportId: report.work_report_id,
+        contractCode: location.contract_code ?? null,
+        locationName: location.location_name.trim(),
+      });
+      setSelectedWorkRecordTimeRecordId(item.timeRecordId);
+      push("workRecordReport");
+    } finally {
+      openingOutsideReportRef.current = false;
+    }
   }
 
   /**
@@ -2354,6 +2746,7 @@ export default function App() {
     if (report.time_record_id !== timeRecordId || report.report_type !== "planned") {
       throw new Error("Backend คืนรายงานที่ไม่ตรงกับรายการลงเวลาปัจจุบัน");
     }
+    if (isPatrolPlannedFlow) markPatrolReportChanged();
     // ล้าง Stage ในเครื่องหลัง Backend ยืนยันการบันทึกรายงานหลักสำเร็จเท่านั้น.
     try {
       await clearPlannedStage(stageKey);
@@ -2559,6 +2952,191 @@ export default function App() {
         !report.is_active || report.mark_flag) {
       throw new Error("Backend คืนรายงานตามแผนที่ไม่ตรงกับรายการลงเวลาปัจจุบัน");
     }
+    if (isPatrolPlannedFlow) markPatrolReportChanged();
+  }
+
+  // ============================================================
+  // Supplemental inspection (เสริม/ซ่อม) — existing unplanned report
+  // ============================================================
+  function requireSupplementalTimeRecordId(): number {
+    const timeRecordId = selectedWorkRecordTimeRecordId;
+    if (timeRecordId === null || !Number.isSafeInteger(timeRecordId) || timeRecordId <= 0) {
+      throw new Error("ไม่พบ time_record_id สำหรับรายงานเสริม/ซ่อม");
+    }
+    if (!/^\d{6}$/.test(empCode)) {
+      throw new Error("ไม่พบรหัสพนักงาน กรุณาเข้าสู่ระบบใหม่");
+    }
+    if (patrolOutsideReport && patrolOutsideReport.timeRecordId !== timeRecordId) {
+      throw new Error("รายการลงเวลาไม่ตรงกับรายงานที่เลือก");
+    }
+    return timeRecordId;
+  }
+
+  function openSupplementalReport() {
+    // WorkRecordReport must resolve unsaved changes before calling this callback.
+    // Keep its selected location and time record for the return navigation.
+    requireSupplementalTimeRecordId();
+    push("supplementalReport");
+  }
+
+  async function loadSavedSupplementalGuardShift(): Promise<GuardDutyShift | null> {
+    return workReportPlannedLookupService.getSupplementalSavedShift(
+      requireSupplementalTimeRecordId(), empCode,
+    );
+  }
+
+  async function loadSupplementalReportFormData(
+    guardDutyShift: GuardDutyShift,
+  ): Promise<PlanReportLoadResult> {
+    return workReportPlannedLookupService.getSupplementalFormData({
+      time_record_id: requireSupplementalTimeRecordId(),
+      guard_duty_shift: guardDutyShift,
+    }, empCode);
+  }
+
+  type SupplementalHeader = Awaited<
+    ReturnType<typeof workReportService.getSupplementalReportByTimeRecordId>
+  >;
+
+  function validateSupplementalHeader(report: SupplementalHeader, timeRecordId: number): void {
+    if (report.time_record_id !== timeRecordId || report.report_type !== "unplanned" ||
+        !Number.isSafeInteger(report.work_report_id) || report.work_report_id <= 0 ||
+        !report.document_no?.trim()) {
+      throw new Error("หัวรายงานเสริม/ซ่อมไม่ตรงกับรายการลงเวลานอกแผนปัจจุบัน");
+    }
+    if (report.report_status !== "active" || !report.is_active || report.mark_flag) {
+      throw new Error("รายงานนอกแผนถูกยกเลิกหรือไม่พร้อมแก้ไข");
+    }
+    if (patrolOutsideReport && patrolOutsideReport.workReportId !== report.work_report_id) {
+      throw new Error("หัวรายงานไม่ตรงกับรายงานนอกแผนที่เลือก");
+    }
+  }
+
+  async function prepareSupplementalReport(
+    params: PreparePlannedReportParams,
+  ): Promise<PlannedReportPrepared> {
+    const timeRecordId = requireSupplementalTimeRecordId();
+    if (params.draft.guardDutyShift !== params.guardDutyShift ||
+        !["A", "B", "C"].includes(params.case)) {
+      throw new Error("ผลัด รปภ. หรือสถานะการโหลดรายงานเสริม/ซ่อมไม่ถูกต้อง");
+    }
+    // Both endpoints only validate the existing unplanned header.
+    // No new document_no, report, time_record, or checkpoint assignment.
+    const report = params.case === "A"
+      ? await workReportService.getSupplementalReportByTimeRecordId(timeRecordId, empCode)
+      : await workReportService.ensureSupplementalReportByTimeRecordId(timeRecordId, empCode);
+    validateSupplementalHeader(report, timeRecordId);
+    return { documentNo: report.document_no!.trim() };
+  }
+
+  async function loadSupplementalSiteDrafts(
+    guardDutyShift: GuardDutyShift,
+  ): Promise<PersistedSiteDraft | null> {
+    const key = plannedStageKey(requireSupplementalTimeRecordId(), empCode, guardDutyShift, "supplemental");
+    const local = await readPlannedStage(key);
+    if (local && (local.draft.guardDutyShift !== guardDutyShift ||
+        !Array.isArray(local.stagedSiteIds) ||
+        !Number.isSafeInteger(local.revision) || local.revision < 1)) {
+      throw new Error("ข้อมูลแบบร่างเสริม/ซ่อมในเครื่องไม่ตรงกับผลัดปัจจุบัน");
+    }
+    return local ? { ...local, draft: normalizePlannedPersonnelCodes(local.draft) } : null;
+  }
+
+  async function saveSupplementalSiteDraft(
+    draft: OnPlanReportDraft,
+    siteId: string,
+    expectedRevision: number,
+  ): Promise<PersistedSiteDraft> {
+    const timeRecordId = requireSupplementalTimeRecordId();
+    if (!draft.guardDutyShift || !draft.sections["2"].some((site) => site.id === siteId)) {
+      throw new Error("ไม่พบผลัดหรือจุดรักษาการณ์ที่ต้องการบันทึกแบบร่าง");
+    }
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new Error("Revision ของแบบร่างจุดรักษาการณ์ไม่ถูกต้อง");
+    }
+    const key = plannedStageKey(timeRecordId, empCode, draft.guardDutyShift, "supplemental");
+    return writePlannedStage(key, draft, siteId, expectedRevision);
+  }
+
+  async function discardSupplementalSiteDrafts(guardDutyShift: GuardDutyShift): Promise<void> {
+    const key = plannedStageKey(requireSupplementalTimeRecordId(), empCode, guardDutyShift, "supplemental");
+    await clearPlannedStage(key);
+  }
+
+  async function saveSupplementalReportDraft(
+    draft: OnPlanReportDraft,
+    changes?: Omit<PlannedWorkReportDraftPatch, "guardDutyShift" | "updated_by"> | null,
+  ): Promise<void> {
+    const timeRecordId = requireSupplementalTimeRecordId();
+    if (!draft.guardDutyShift) {
+      throw new Error("กรุณาเลือกผลัด รปภ. ก่อนบันทึกรายงาน");
+    }
+    assertPlannedPersonnelCodes(draft);
+    const stageKey = plannedStageKey(timeRecordId, empCode, draft.guardDutyShift, "supplemental");
+    if (changes === null) {
+      await clearPlannedStage(stageKey);
+      return;
+    }
+    // Capture the existing header to verify that saving preserves the report ID
+    // and document number. The backend writes sections and activity atomically.
+    const existing = await workReportService.getSupplementalReportByTimeRecordId(timeRecordId, empCode);
+    validateSupplementalHeader(existing, timeRecordId);
+    const report = changes === undefined
+      ? await workReportService.saveSupplementalReportDraft(timeRecordId, {
+          ...draft,
+          guardDutyShift: draft.guardDutyShift,
+          updated_by: empCode,
+        }, empCode)
+      : await workReportService.patchSupplementalReportDraft(timeRecordId, {
+          ...changes,
+          guardDutyShift: draft.guardDutyShift,
+          updated_by: empCode,
+        }, empCode);
+    validateSupplementalHeader(report, timeRecordId);
+    if (report.work_report_id !== existing.work_report_id || report.document_no !== existing.document_no) {
+      throw new Error("Backend คืนหัวรายงานเสริม/ซ่อมไม่ตรงกับหัวรายงานเดิม กรุณาตรวจสอบก่อนบันทึกซ้ำ");
+    }
+    if (patrolOutsideReport && stack.includes("patrolReport")) markPatrolReportChanged();
+    try {
+      // Only clear this supplemental stage after a confirmed save.
+      await clearPlannedStage(stageKey);
+    } catch (error) {
+      console.error("[SupplementalStage] Main report saved, but local stage cleanup failed", error);
+      throw new Error("บันทึกรายงานเสริม/ซ่อมสำเร็จแล้ว แต่ล้างแบบร่างในเครื่องไม่สำเร็จ กรุณาอย่ากดบันทึกซ้ำและตรวจสอบข้อมูลก่อนเปิดใหม่");
+    }
+    try {
+      await loadAttendanceHistory(attendanceHistoryDate);
+      localStorage.setItem(APP_ATTENDANCE_HISTORY_SYNC_KEY, String(Date.now()));
+    } catch (error) {
+      console.error("[SupplementalReport] History refresh failed after save", error);
+    }
+  }
+
+  async function changeSupplementalReportGuardShift(
+    from: GuardDutyShift,
+    to: GuardDutyShift,
+  ): Promise<void> {
+    const timeRecordId = requireSupplementalTimeRecordId();
+    if (patrolOutsideReport) {
+      const existing = await workReportService.getSupplementalReportByTimeRecordId(timeRecordId, empCode);
+      validateSupplementalHeader(existing, timeRecordId);
+    }
+    const report = await workReportService.changeSupplementalReportGuardShift(timeRecordId, {
+      expected_guard_duty_shift: from,
+      guard_duty_shift: to,
+      updated_by: empCode,
+    }, empCode);
+    validateSupplementalHeader(report, timeRecordId);
+    if (patrolOutsideReport && stack.includes("patrolReport")) markPatrolReportChanged();
+  }
+
+  function backToWorkRecordReportAfterSupplemental() {
+    // Do not clear selectedWorkRecordTimeRecordId or selectedAttendanceLocation.
+    // Remount WorkRecordReport so the saved supplemental activity is reloaded.
+    setStack((current) => {
+      const index = current.lastIndexOf("workRecordReport");
+      return index >= 0 ? current.slice(0, index + 1) : ["locationSelect", "workRecordReport"];
+    });
   }
 
   function backToCheckpointAfterPlanReport() {
@@ -2580,7 +3158,18 @@ export default function App() {
     });
   }
 
+  function returnToPatrolAfterPlannedCheckout(): boolean {
+    if (!isPatrolPlannedFlow || punchType !== "out") return false;
+    clearCheckpointFlowState();
+    setStack((current) => {
+      const index = current.lastIndexOf("patrolReport");
+      return index >= 0 ? current.slice(0, index + 1) : current;
+    });
+    return true;
+  }
+
   async function goCheckInOutFromFaceVerify() {
+    if (returnToPatrolAfterPlannedCheckout()) return;
     /**
      * Attendance ปกติ:
      * หลังลงเวลาเข้าสำเร็จและกด "ตกลง" ใน SuccessModal
@@ -2610,6 +3199,7 @@ export default function App() {
     });
   }
   async function goCheckpointFromFaceVerify() {
+    if (returnToPatrolAfterPlannedCheckout()) return;
     if (await goToRecorPlanAfterCheckpointCheckIn()) return;
     /**
      * กรณี Checkpoint / ตารางงานสายตรวจ
@@ -2692,17 +3282,21 @@ export default function App() {
         />
       )}
       {route === "workRecordReport" &&
-        selectedWorkRecordTimeRecordId !== null && (
+        !isRestoringWorkReport && selectedWorkRecordTimeRecordId !== null && (
           <WorkRecordReport
+            key={`work-report-${selectedWorkRecordTimeRecordId}-${patrolOutsideReport ? "patrol" : "attendance"}`}
             empCode={empCode}
             displayName={displayName}
-            unitCode={selectedAttendanceLocation?.contractCode ?? null}
-            unitName={selectedAttendanceLocation?.locationName ?? null}
+            unitCode={patrolOutsideReport ? patrolOutsideReport.contractCode : selectedAttendanceLocation?.contractCode ?? null}
+            unitName={patrolOutsideReport ? patrolOutsideReport.locationName : selectedAttendanceLocation?.locationName ?? null}
+            existingWorkReportId={patrolOutsideReport?.workReportId ?? null}
             routeLabel={null}
             employeePosition={authEmployee?.position_name ?? null}
             timeRecordId={selectedWorkRecordTimeRecordId}
             isCheckoutFlow={false}
+            onOpenSupplementalInspection={openSupplementalReport}
             onSaved={async () => {
+              if (patrolOutsideReport && stack.includes("patrolReport")) markPatrolReportChanged();
               /**
                * บันทึกรายงานสำเร็จ:
                * - โหลดสถานะล่าสุดในแท็บปัจจุบัน
@@ -2720,10 +3314,33 @@ export default function App() {
               );
             }}
             onBack={() => {
-              void loadAttendanceHistory(attendanceHistoryDate);
+              clearWorkReportRestoreContext();
+              if (!patrolOutsideReport) void loadAttendanceHistory(attendanceHistoryDate);
+              setPatrolOutsideReport(null);
               setSelectedWorkRecordTimeRecordId(null);
               back();
             }}
+          />
+        )}
+      {route === "supplementalReport" &&
+        selectedWorkRecordTimeRecordId !== null && (
+          <RecorPlan
+            key={`supplemental-${selectedWorkRecordTimeRecordId}-${empCode}`}
+            reportMode="supplemental"
+            empCode={empCode}
+            displayName={displayName}
+            unitCode={patrolOutsideReport ? patrolOutsideReport.contractCode : selectedAttendanceLocation?.contractCode ?? null}
+            unitName={patrolOutsideReport ? patrolOutsideReport.locationName : selectedAttendanceLocation?.locationName ?? null}
+            routeLabel={null}
+            onLoadReportData={loadSupplementalReportFormData}
+            onLoadSavedShift={loadSavedSupplementalGuardShift}
+            onPrepareReport={prepareSupplementalReport}
+            onLoadSiteDrafts={loadSupplementalSiteDrafts}
+            onSaveSiteDraft={saveSupplementalSiteDraft}
+            onDiscardSiteDrafts={discardSupplementalSiteDrafts}
+            onSave={saveSupplementalReportDraft}
+            onChangeGuardShift={changeSupplementalReportGuardShift}
+            onBack={backToWorkRecordReportAfterSupplemental}
           />
         )}
       {route === "recorPlan" &&
@@ -2863,43 +3480,55 @@ export default function App() {
           }}
         />
       )}
-      {route === "patrolReport" && (
-        <PatrolReportPage
-          onBack={back}
-          onEditPlannedReport={(item) => {
-            void (async () => {
-              // /reports/patrol อาจไม่มี work_report_id ในรายการ
-              // โหลดหัวรายงานจริงโดย time_record_id; ห้ามใช้ row.id ทดแทน
-              const report = await workReportService.getPlannedWorkReportByTimeRecordId(
-                item.timeRecordId,
-              );
-              if (
-                report.report_type !== "planned" ||
-                report.time_record_id !== item.timeRecordId ||
-                !Number.isSafeInteger(report.work_report_id) ||
-                report.work_report_id <= 0
-              ) {
-                throw new Error("ไม่พบรายงานตามแผนที่ตรงกับรายการที่เลือก");
-              }
-              if (
-                item.workReportId !== null &&
-                item.workReportId !== report.work_report_id
-              ) {
-                throw new Error("รหัสรายงานที่เลือกไม่ตรงกับรายงานใน Backend");
-              }
-              await openPlannedReportFromHistory({
-                ...item,
-                workReportId: report.work_report_id,
-                documentNo: report.document_no ?? item.documentNo,
-              }, "patrolReport");
-            })().catch((error) => {
-              console.error("[App] OPEN PLANNED REPORT FROM PATROL ERROR", error);
-              alert(error instanceof Error
-                ? error.message
-                : "ไม่สามารถเปิดรายงานตามแผนเดิมได้");
-            });
-          }}
-        />
+      {(route === "patrolReport" || isPatrolPlannedFlow ||
+        (patrolOutsideReport !== null && stack.includes("patrolReport") &&
+          (route === "workRecordReport" || route === "supplementalReport"))) && (
+        <div style={{ display: route === "patrolReport" ? "contents" : "none" }}>
+          <PatrolReportPage
+            isActive={route === "patrolReport"}
+            refreshVersion={patrolReportRefreshVersion}
+            onBack={back}
+            onEditOutsidePlanReport={(item) => {
+              void openPatrolOutsideReport(item).catch((error) => {
+                console.error("[App] OPEN OUTSIDE PLAN REPORT FROM PATROL ERROR", error);
+                alert(error instanceof Error ? error.message : "ไม่สามารถเปิดรายงานติดตาม/มอบหมายเดิมได้");
+              });
+            }}
+            onEditPlannedReport={(item) => {
+              void (async () => {
+                // /reports/patrol อาจไม่มี work_report_id ในรายการ
+                // โหลดหัวรายงานจริงโดย time_record_id; ห้ามใช้ row.id ทดแทน
+                const report = await workReportService.getPlannedWorkReportByTimeRecordId(
+                  item.timeRecordId,
+                );
+                if (
+                  report.report_type !== "planned" ||
+                  report.time_record_id !== item.timeRecordId ||
+                  !Number.isSafeInteger(report.work_report_id) ||
+                  report.work_report_id <= 0
+                ) {
+                  throw new Error("ไม่พบรายงานตามแผนที่ตรงกับรายการที่เลือก");
+                }
+                if (
+                  item.workReportId !== null &&
+                  item.workReportId !== report.work_report_id
+                ) {
+                  throw new Error("รหัสรายงานที่เลือกไม่ตรงกับรายงานใน Backend");
+                }
+                await openPlannedReportFromHistory({
+                  ...item,
+                  workReportId: report.work_report_id,
+                  documentNo: report.document_no ?? item.documentNo,
+                }, "patrolReport");
+              })().catch((error) => {
+                console.error("[App] OPEN PLANNED REPORT FROM PATROL ERROR", error);
+                alert(error instanceof Error
+                  ? error.message
+                  : "ไม่สามารถเปิดรายงานตามแผนเดิมได้");
+              });
+            }}
+          />
+        </div>
       )}
       {route === "attendanceFaceVerify" && (
         <AttendanceFaceVerify
@@ -2939,6 +3568,10 @@ export default function App() {
         <Dashboard empCode={empCode} onLogout={onLogout} />
       )}
       <LoadingModal
+        isOpen={isRestoringWorkReport}
+        message="กำลังโหลดรายงานเดิม..."
+      />
+      <LoadingModal
         isOpen={isCheckingAttendanceLocation || isCheckingPlannedCheckoutLocation}
         message="กำลังตรวจสอบตำแหน่ง..."
       />
@@ -2951,11 +3584,8 @@ export default function App() {
         location={historyMapLocation}
         loading={historyMapLoading}
         errorMessage={historyMapError}
-        onClose={() => {
-          setHistoryMapOpen(false);
-          setHistoryMapLocation(null);
-          setHistoryMapError(null);
-        }}
+        onUpdateDetails={updateAttendanceHistoryMapDetails}
+        onClose={closeAttendanceHistoryMap}
       />
     </>
   );

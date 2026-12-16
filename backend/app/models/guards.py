@@ -26,6 +26,6 @@ class Guards(Base):
     )
 
     position: Mapped[str] = mapped_column(
-        String(30),
+        String(100),
         nullable=False,
     )

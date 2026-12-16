@@ -137,6 +137,18 @@ class InspectionSummaryDay(BaseModel):
     completed_day: int = Field(default=0, ge=0)
     completed_night: int = Field(default=0, ge=0)
 
+    # งานอื่น ๆ (ติดตาม / มอบหมาย) จาก vw_checkin_unplanned
+    # นับ employee_code ไม่ซ้ำต่อหน่วยงาน / workday / ผลัด
+    # completed = มีรายการที่ Check-in และ Check-out ครบอย่างน้อยหนึ่งรายการ
+    # checkin = มี Check-in แต่ยังไม่มีรายการที่ตรวจครบในกลุ่มเดียวกัน
+    # พนักงานคนเดียวต้องอยู่เพียงกลุ่มเดียว โดย completed มีลำดับก่อน
+    # จำนวนผู้ตรวจ = completed + checkin; R = max(จำนวนผู้ตรวจ - 1, 0)
+    # แยกจากยอดตามแผนเดิมทั้งหมด
+    other_day_completed: int = Field(default=0, ge=0)
+    other_night_completed: int = Field(default=0, ge=0)
+    other_day_checkin: int = Field(default=0, ge=0)
+    other_night_checkin: int = Field(default=0, ge=0)
+
 
 # ============================================================
 # Inspection Summary - ข้อมูลหน่วยงานในรายงาน

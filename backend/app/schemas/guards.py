@@ -21,7 +21,7 @@ class GuardsResponse(BaseModel):
 
     guards_id: str = Field(..., min_length=1, max_length=10)
     fullname: str = Field(..., min_length=1, max_length=40)
-    position: str = Field(..., max_length=30)
+    position: str = Field(..., max_length=100)
 
 
 # ============================================================
@@ -41,4 +41,4 @@ class GuardLookupResponse(BaseModel):
     employee_code: str = Field(..., min_length=1, max_length=10)
     name_prefix: str | None = Field(default=None, max_length=20)
     full_name: str = Field(..., min_length=1, max_length=40)
-    position_name: str | None = Field(default=None, max_length=30)
+    position_name: str | None = Field(default=None, max_length=100)

@@ -401,3 +401,116 @@
     font-size: 12px;
   }
 }
+
+/* =========================
+   แก้ไขข้อมูลหน่วยงาน
+========================= */
+
+/* ปุ่มแก้ไขข้อมูลที่อยู่ถัดจากกล่องข้อมูลเท่านั้น */
+.infoBox + .secondaryButton {
+  font-size: 18px;
+  box-sizing: border-box;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-color: #005b86;
+  background: #005b86;
+  color: #ffffff;
+  font-family: inherit;
+}
+
+.infoBox + .secondaryButton:hover:not(:disabled) {
+  border-color: #024b76;
+  background: #024b76;
+}
+
+.detailsForm {
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid #d7e7f1;
+  border-radius: 12px;
+  background: #f1f7fb;
+}
+
+.detailsField {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.detailsInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #a9c1d5;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #082f49;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+textarea.detailsInput {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.detailsInput:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.detailsActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.detailsActions .primaryButton,
+.detailsActions .secondaryButton {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 8px;
+  font-family: inherit;
+}
+
+.detailsActions .primaryButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  background: #005b86;
+}
+
+.detailsInput:focus-visible,
+.infoBox + .secondaryButton:focus-visible,
+.detailsActions .primaryButton:focus-visible,
+.detailsActions .secondaryButton:focus-visible {
+  outline: 3px solid #1762ae;
+  outline-offset: 2px;
+}
+
+.detailsForm .updateError {
+  margin: 0;
+}
+
+@media (max-width: 360px) {
+  .detailsForm {
+    padding: 10px;
+    gap: 10px;
+  }
+
+  .detailsActions {
+    gap: 8px;
+  }
+}

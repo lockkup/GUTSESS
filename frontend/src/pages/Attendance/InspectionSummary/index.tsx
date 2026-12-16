@@ -52,6 +52,8 @@ type Props = {
 };
 
 type ReportFilters = {
+  includePlanned: boolean;
+  includeOther: boolean;
   field: string;
   division: string;
   route: string;
@@ -64,6 +66,8 @@ function getDefaultFilters(): ReportFilters {
   const now = new Date();
 
   return {
+    includePlanned: true,
+    includeOther: false,
     field: "",
     division: "",
     route: "",
@@ -1613,6 +1617,168 @@ function getShiftCellStatus(
   return "missed";
 }
 
+// Combined report only: completed other work can remove a dark-red warning
+// within its own effective cycle, without changing planned events or totals.
+// The visit must match a shift that actually has a plan in that cycle.
+function hasOtherCompletedInCycle(
+  item: InspectionSummaryRow,
+  year: number,
+  month: number,
+  fromDate: string,
+  toDate: string,
+  referenceDate: string,
+  todayISO: string,
+  requiredShift?: InspectionShift,
+): boolean {
+  const ruleId = getActiveRulePeriod(item, referenceDate)?.rule_set_id ?? null;
+  const events = (item.events ?? []).filter((event) => event.status !== "cancelled");
+  const mode = getModeForPlannedDate(item, referenceDate,
+    events.filter((event) => event.planned_date === referenceDate));
+  const allowed = new Set<InspectionShift>();
+  const days: InspectionSummaryDay[] = [];
+  for (const entry of item.days ?? []) {
+    const dateISO = getISODate(year, month, entry.day);
+    if (dateISO < fromDate || dateISO > toDate || dateISO > todayISO) continue;
+    if ((getActiveRulePeriod(item, dateISO)?.rule_set_id ?? null) !== ruleId) continue;
+    if (getModeForPlannedDate(item, dateISO,
+      events.filter((event) => event.planned_date === dateISO)) !== mode) continue;
+    days.push(entry);
+    if (entry.planned_day > 0) allowed.add(1);
+    if (entry.planned_night > 0) allowed.add(2);
+  }
+  return days.some((entry) =>
+    (allowed.has(1) && (requiredShift == null || requiredShift === 1) &&
+      (entry.other_day_completed ?? 0) > 0) ||
+    (allowed.has(2) && (requiredShift == null || requiredShift === 2) &&
+      (entry.other_night_completed ?? 0) > 0),
+  );
+}
+
+function suppressOverdueBandWithOther(
+  item: InspectionSummaryRow,
+  band: WeeklyOverdueBand,
+  year: number,
+  month: number,
+  todayISO: string,
+): boolean {
+  const start = getISODate(year, month, band.fromDay);
+  const mode = getModeForPlannedDate(item, start,
+    (item.events ?? []).filter((event) => event.status !== "cancelled" && event.planned_date === start));
+  // Match the fourth WEEKLY cycle, including its month-end remainder.
+  const endDay = mode === "WEEKLY" && band.fromDay >= 22 && band.toDay >= 28
+    ? new Date(year, month, 0).getDate() : band.toDay;
+  const end = getISODate(year, month, endDay);
+  return hasOtherCompletedInCycle(item, year, month, start, end, start, todayISO);
+}
+
+// Keep missed (light red) on actual planned days; only downgrade overdue.
+// Fixed-date cycles share the existing Rule Run boundaries. Free-date cycles
+// use the same calendar ranges as the original display logic.
+function getCombinedOverdueStatus(
+  item: InspectionSummaryRow,
+  day: number,
+  shift: InspectionShift,
+  status: InspectionCellStatus,
+  year: number,
+  month: number,
+  todayISO: string,
+): InspectionCellStatus {
+  if (status !== "overdue") return status;
+  const selectedDate = getISODate(year, month, day);
+  const monthEnd = new Date(year, month, 0).getDate();
+  const events = (item.events ?? []).filter((event) => event.status !== "cancelled" &&
+    event.planned_date === selectedDate && event.shift_id === shift);
+  const mode = getModeForPlannedDate(item, selectedDate, events);
+  const hasVisit = (from: string, to: string, requiredShift?: InspectionShift) =>
+    hasOtherCompletedInCycle(item, year, month, from, to, selectedDate, todayISO, requiredShift);
+  const hasCalendarVisit = (from: number, to: number, requiredShift?: InspectionShift) =>
+    hasVisit(getISODate(year, month, from), getISODate(year, month, to), requiredShift);
+
+  if (mode === "DAILY") {
+    return hasCalendarVisit(day, day, shift) ? "missed" : status;
+  }
+  if (mode === "WEEKLY") {
+    const from = Math.min(Math.floor((day - 1) / 7) * 7 + 1, 22);
+    // Week 4 includes the remainder of the month, but the helper still
+    // excludes visits from any different effective Rule Set.
+    const to = from === 22 ? monthEnd : Math.min(from + 6, monthEnd);
+    return hasCalendarVisit(from, to) ? "missed" : status;
+  }
+  if (mode === "SPLIT_MONTH" || mode === "SPLIT_MONTH_WEEKDAY" || mode === "FLEXIBLE_15") {
+    const from = day <= 15 ? 1 : 16;
+    const to = day <= 15 ? Math.min(15, monthEnd) : monthEnd;
+    return hasCalendarVisit(from, to, mode === "FLEXIBLE_15" ? shift : undefined) ? "missed" : status;
+  }
+  if (mode === "FLEXIBLE_MONTHLY" || mode === "EXACT_MONTHLY") {
+    return hasCalendarVisit(1, monthEnd) ? "missed" : status;
+  }
+
+  // FLEXIBLE_7, FLEXIBLE_N, EXACT_7, EXACT_15: never invent cycle dates.
+  // Only a confirmed, closed Rule Run can be relieved by other work.
+  const activeRule = getActiveRulePeriod(item, selectedDate);
+  const runs = events.filter((event) =>
+    (activeRule == null || event.schedule_rule_set_id == null ||
+      event.schedule_rule_set_id === activeRule.rule_set_id) &&
+    event.rule_run_start_date != null && event.rule_run_end_date != null &&
+    event.rule_run_start_date <= selectedDate && selectedDate <= event.rule_run_end_date &&
+    event.rule_run_end_date < todayISO,
+  );
+  // If the report does not contain the whole run, do not infer missing evidence.
+  if (runs.length > 0 && runs.every((event) =>
+    event.rule_run_start_date! >= getISODate(year, month, 1) &&
+    event.rule_run_end_date! <= getISODate(year, month, monthEnd) &&
+    hasVisit(event.rule_run_start_date!, event.rule_run_end_date!),
+  )) return "missed";
+  return status;
+}
+
+// งานติดตาม / มอบหมาย: Backend นับรายการตรวจจริง แยกตามผลัดและสถานะ
+// R เริ่มที่ R1 และแยกตรวจครบ / ยังไม่ครบ เพื่อไม่ให้สีเขียวเข้มกลบรายการค้าง
+// แสดงผลทับเฉพาะช่องรายวัน ไม่เปลี่ยน Logic ตามแผนหรือยอดตรวจตามแผน
+type InspectionShiftMark = {
+  shift: "D" | "N";
+  status: InspectionCellStatus;
+  completedByCall: boolean;
+  label: string;
+  visitCount: number;
+};
+
+function getOtherShiftMarks(
+  shift: "D" | "N",
+  plannedStatus: InspectionCellStatus,
+  plannedCompletedByCall: boolean,
+  completed: number,
+  checkin: number,
+): InspectionShiftMark[] {
+  if (completed === 0 && checkin === 0) {
+    return [{ shift, status: plannedStatus, completedByCall: plannedCompletedByCall, label: shift, visitCount: 0 }];
+  }
+
+  const marks: InspectionShiftMark[] = [];
+  const plannedCompleted = plannedStatus === "completed";
+  if (plannedCompleted || completed > 0) {
+    marks.push({
+      shift,
+      status: "completed",
+      completedByCall: plannedCompleted && plannedCompletedByCall,
+      label: plannedCompleted
+        ? (completed > 0 ? `${shift}+R${completed}` : shift)
+        : `${shift}(R${completed})`,
+      visitCount: completed,
+    });
+  }
+  if (checkin > 0) {
+    marks.push({
+      shift,
+      status: "checkin",
+      completedByCall: false,
+      label: `${shift}(R${checkin})`,
+      visitCount: checkin,
+    });
+  }
+  return marks;
+}
+
 function getShiftCellLabel(status: InspectionCellStatus, completedByCall = false): string {
   if (status === "completed") return completedByCall ? "ตรวจแล้ว (โทร)" : "ตรวจครบ Check-in/Check-out";
   if (status === "checkin") return "Check-in แล้ว แต่ยังไม่ครบ Check-out";
@@ -1733,6 +1899,8 @@ export default function InspectionSummary({ onBack, rows }: Props) {
     })();
   }, [exportJob, exportAction]);
   const currentFilters = appliedFilters ?? draftFilters;
+  const showPlanned = currentFilters.includePlanned;
+  const showOther = currentFilters.includeOther;
   const month = Number(currentFilters.month);
   const year = Number(currentFilters.year);
   const daysInMonth = useMemo(() => getDaysInMonth(year, month), [year, month]);
@@ -1766,6 +1934,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
       route_id: appliedFilters.route && appliedFilters.route !== "all"
         ? Number(appliedFilters.route) : undefined,
       contract_code: appliedFilters.unitCode.trim() || undefined,
+      include_other: appliedFilters.includeOther,
       page,
       page_size: 30,
     })
@@ -1839,6 +2008,8 @@ export default function InspectionSummary({ onBack, rows }: Props) {
       route_id: appliedFilters.route && appliedFilters.route !== "all"
         ? Number(appliedFilters.route) : null,
       contract_code: appliedFilters.unitCode.trim() || null,
+      include_planned: appliedFilters.includePlanned,
+      include_other: appliedFilters.includeOther,
     };
     exportActionRef.current = true;
     setExportAction("create");
@@ -1882,7 +2053,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
 
   function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (exportBusy || loading) return;
+    if (exportBusy || loading || (!draftFilters.includePlanned && !draftFilters.includeOther)) return;
     setPage(1);
 
     // ต้องเลือกภาคและเขตก่อน จึงอนุญาตให้เรียก API รายงาน
@@ -1940,6 +2111,35 @@ export default function InspectionSummary({ onBack, rows }: Props) {
             ตัวกรองรายงาน
           </h2>
           <form onSubmit={handleSearch}>
+            <div className={styles.reportTypeRow}>
+              <label className={styles.reportTypeOption}>
+                <input
+                  type="checkbox"
+                  checked={draftFilters.includePlanned}
+                  onChange={(event) =>
+                    setDraftFilters((previous) => ({
+                      ...previous,
+                      includePlanned: event.target.checked,
+                    }))
+                  }
+                />
+                <span>ตามแผน</span>
+              </label>
+
+              <label className={styles.reportTypeOption}>
+                <input
+                  type="checkbox"
+                  checked={draftFilters.includeOther}
+                  onChange={(event) =>
+                    setDraftFilters((previous) => ({
+                      ...previous,
+                      includeOther: event.target.checked,
+                    }))
+                  }
+                />
+                <span>งานอื่น ๆ (ติดตาม / มอบหมาย)</span>
+              </label>
+            </div>
             <div className={styles.filterGrid}>
               <label className={styles.filterField}>
                 <span>ภาค</span>
@@ -2028,7 +2228,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
               </label>
             </div>
             <div className={styles.filterActions}>
-              <button type="submit" className={styles.searchButton} disabled={exportBusy || loading}>
+              <button type="submit" className={styles.searchButton} disabled={exportBusy || loading || (!draftFilters.includePlanned && !draftFilters.includeOther)}>
                 <FontAwesomeIcon icon={faMagnifyingGlass} /> ค้นหา
               </button>
               <button type="button" className={styles.resetButton} onClick={handleReset} disabled={exportBusy || loading}>
@@ -2141,41 +2341,63 @@ export default function InspectionSummary({ onBack, rows }: Props) {
               </thead>
               <tbody>
                 {displayedRows.map((item, index) => {
+                  const hasNoPlannedInspection =
+                    String(item.requiredDay).trim() !== "" &&
+                    String(item.requiredNight).trim() !== "" &&
+                    Number(item.requiredDay) === 0 && Number(item.requiredNight) === 0;
+                  const combineOther = showPlanned && showOther;
+                  const keepOverdueBand = (band: WeeklyOverdueBand) => !combineOther ||
+                    !suppressOverdueBandWithOther(item, band, year - 543, month, todayISO);
                   const weeklyOverdueBands = getWeeklyOverdueBands(
                     item, year - 543, month, todayISO,
-                  );
+                  ).filter(keepOverdueBand);
                   const exactOverdueBands = getExactOverdueBands(
                     item, year - 543, month, todayISO,
-                  );
-                  // Count in-progress green cells (Check-in without Check-out)
-                  // once per shift/day; completedTotal remains the Backend's completed count.
+                  ).filter(keepOverdueBand);
+                  // Count planned in-progress cells once per shift/day only when selected.
+                  // Other inspections count each visit, including repeated employees.
                   let inProgressShiftCount = 0;
+                  const otherInspectionTotal = showOther
+                    ? (item.days ?? []).reduce((total, entry) => {
+                        if (entry.day < 1 || entry.day > daysInMonth) return total;
+                        return total + (entry.other_day_completed ?? 0) +
+                          (entry.other_night_completed ?? 0) +
+                          (entry.other_day_checkin ?? 0) +
+                          (entry.other_night_checkin ?? 0);
+                      }, 0)
+                    : 0;
                   return (
                   <Fragment key={item.id}>
                     <tr className={styles.mainRow}>
-                      <td rowSpan={3} className={`${styles.stickyOrder} ${styles.numberCell}`}>
+                      <td rowSpan={4} className={`${styles.stickyOrder} ${styles.numberCell}`}>
                         {index + 1}
                       </td>
-                      <td rowSpan={3} className={styles.stickyCode}>
+                      <td rowSpan={4} className={styles.stickyCode}>
                         <span className={styles.code}>{item.code}</span>
                         <span className={styles.category}>{item.category}</span>
                       </td>
-                      <td rowSpan={3} className={styles.stickySite}>
+                      <td rowSpan={4} className={styles.stickySite}>
                         <div className={styles.siteName}>{item.siteName}</div>
                         <div className={styles.siteDetail}>ผู้ควบคุม : {item.supervisor || "-"}</div>
                         <div className={styles.siteDetail}>โทร : {item.telephone || "-"}</div>
                         <div className={styles.siteDetail}>วันเริ่ม : {item.startDate || "-"}</div>
                       </td>
                       <td
-                        rowSpan={3}
+                        rowSpan={4}
                         className={styles.centerCell}
                         style={{ whiteSpace: "pre-line" }}
                       >
-                        {getDisplayFrequency(item, year - 543, month).replaceAll(" / ", "\n/ ")}
+                        {hasNoPlannedInspection ? (
+                          <span className={styles.pendingInspectionFrequency}>
+                            รอยืนยันรูปแบบการตรวจ
+                          </span>
+                        ) : (
+                          getDisplayFrequency(item, year - 543, month).replaceAll(" / ", "\n/ ")
+                        )}
                         {(item.requiresCall || item.hasCallRecord) ? "\nบันทึกการโทร" : null}
                       </td>
-                      <td rowSpan={3} className={styles.centerCell}>{item.requiredDay}</td>
-                      <td rowSpan={3} className={styles.centerCell}>{item.requiredNight}</td>
+                      <td rowSpan={4} className={styles.centerCell}>{item.requiredDay}</td>
+                      <td rowSpan={4} className={styles.centerCell}>{item.requiredNight}</td>
                       {DAYS.map((day) => {
                         const entry = item.days?.[day - 1];
                         const dayISO = getISODate(year - 543, month, day);
@@ -2185,8 +2407,8 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                         const nightStatus = day <= daysInMonth
                           ? getShiftCellStatus(item, day, 2, year - 543, month, todayISO)
                           : null;
-                        if (dayStatus === "checkin") inProgressShiftCount += 1;
-                        if (nightStatus === "checkin") inProgressShiftCount += 1;
+                        if (showPlanned && dayStatus === "checkin") inProgressShiftCount += 1;
+                        if (showPlanned && nightStatus === "checkin") inProgressShiftCount += 1;
                         // SPLIT_MONTH, FLEXIBLE_15 และ FLEXIBLE_MONTHLY เลือกวันตรวจได้:
                         // แสดงสีแดงเป็นพื้นหลังไม่มี D/N; ตัว D/N คงไว้เฉพาะวันที่เข้าตรวจ
                         const dayPlannedEvents = (item.events ?? []).filter(
@@ -2207,35 +2429,53 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                           ({ fromDay, toDay }) => day >= fromDay && day <= toDay,
                         );
                         const isOverdueBandDay = isWeeklyOverdueBandDay || isExactOverdueBandDay;
+                        const combinedDayStatus = combineOther
+                          ? getCombinedOverdueStatus(item, day, 1, dayStatus, year - 543, month, todayISO)
+                          : dayStatus;
+                        const combinedNightStatus = combineOther
+                          ? getCombinedOverdueStatus(item, day, 2, nightStatus, year - 543, month, todayISO)
+                          : nightStatus;
                         const displayDayStatus =
-                          isOverdueBandDay && dayStatus === "missed" ? "overdue" : dayStatus;
+                          isOverdueBandDay && combinedDayStatus === "missed" ? "overdue" : combinedDayStatus;
                         const displayNightStatus =
-                          isOverdueBandDay && nightStatus === "missed" ? "overdue" : nightStatus;
+                          isOverdueBandDay && combinedNightStatus === "missed" ? "overdue" : combinedNightStatus;
                         const dayCompletedByCall = displayDayStatus === "completed" &&
                           hasCompletedCall(dayPlannedEvents, 1);
                         const nightCompletedByCall = displayNightStatus === "completed" &&
                           hasCompletedCall(dayPlannedEvents, 2);
+                        const otherDayCompleted = showOther && day <= daysInMonth ? entry?.other_day_completed ?? 0 : 0;
+                        const otherNightCompleted = showOther && day <= daysInMonth ? entry?.other_night_completed ?? 0 : 0;
+                        const otherDayCheckin = showOther && day <= daysInMonth ? entry?.other_day_checkin ?? 0 : 0;
+                        const otherNightCheckin = showOther && day <= daysInMonth ? entry?.other_night_checkin ?? 0 : 0;
                         const statuses = [
-                          { shift: "D", status: displayDayStatus, completedByCall: dayCompletedByCall },
-                          { shift: "N", status: displayNightStatus, completedByCall: nightCompletedByCall },
+                          ...getOtherShiftMarks("D", showPlanned ? displayDayStatus : null,
+                            showPlanned && dayCompletedByCall, otherDayCompleted, otherDayCheckin),
+                          ...getOtherShiftMarks("N", showPlanned ? displayNightStatus : null,
+                            showPlanned && nightCompletedByCall, otherNightCompleted, otherNightCheckin),
                         ].filter((mark) => mark.status !== null);
                         // SPLIT_MONTH / FLEXIBLE_MONTHLY: หากวันเดียวกันมีผลตรวจเขียวในกะหนึ่ง
                         // แสดง D และ N ทั้งคู่แบบเศษส่วน แม้อีกกะจะเป็นแดงอ่อน
                         // ถ้ายังไม่มีการเข้าตรวจเลย คงพื้นหลังแดงโดยไม่มีข้อความ D/N
                         const showOtherShiftWithEntered =
                           (cellMode === "SPLIT_MONTH" || cellMode === "FLEXIBLE_MONTHLY") &&
-                          statuses.length === 2 && statuses.some((mark) =>
+                          new Set(statuses.map((mark) => mark.shift)).size === 2 && statuses.some((mark) =>
                             mark.status === "completed" || mark.status === "checkin",
                           );
                         const documents = item.events
                           ?.filter((event) => event.planned_date === dayISO && event.has_planned_report)
                           .map((event) => event.document_no || `#${event.work_report_id}`)
                           .join(", ");
-                        const detail = `วันที่ ${day}: แผน กลางวัน ${entry?.planned_day ?? 0} คืน ${entry?.planned_night ?? 0}; ตรวจสำเร็จ กลางวัน ${entry?.completed_day ?? 0} คืน ${entry?.completed_night ?? 0}; D ${getShiftCellLabel(displayDayStatus, dayCompletedByCall)}; N ${getShiftCellLabel(displayNightStatus, nightCompletedByCall)}${documents ? `; รายงานตามแผน ${documents}` : ""}`;
+                        const plannedDetail = showPlanned
+                          ? `; แผน กลางวัน ${entry?.planned_day ?? 0} คืน ${entry?.planned_night ?? 0}; ตรวจสำเร็จ กลางวัน ${entry?.completed_day ?? 0} คืน ${entry?.completed_night ?? 0}; D ${getShiftCellLabel(displayDayStatus, dayCompletedByCall)}; N ${getShiftCellLabel(displayNightStatus, nightCompletedByCall)}${documents ? `; รายงานตามแผน ${documents}` : ""}`
+                          : "";
+                        const otherDetail = showOther
+                          ? `; ติดตาม / มอบหมาย D ${otherDayCompleted + otherDayCheckin} ครั้ง (ตรวจครบ ${otherDayCompleted}, ยังไม่ครบ ${otherDayCheckin}); N ${otherNightCompleted + otherNightCheckin} ครั้ง (ตรวจครบ ${otherNightCompleted}, ยังไม่ครบ ${otherNightCheckin})`
+                          : "";
+                        const detail = `วันที่ ${day}${plannedDetail}${otherDetail}`;
                         return (
                           <td key={day}
                             className={`${styles.dayCell} ${day > daysInMonth ? styles.disabledDayCell : ""}`}
-                            style={isOverdueBandDay
+                            style={showPlanned && isOverdueBandDay
                               ? { backgroundColor: "#de3d42" } : undefined}
                             aria-label={day > daysInMonth ? `วันที่ ${day} ไม่มีในเดือนนี้` : detail}
                             title={day > daysInMonth ? "" : detail}
@@ -2243,12 +2483,12 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                             {day <= daysInMonth && statuses.length > 0 ? (
                               <div
                                 className={styles.shiftMarks}
-                                style={statuses.length === 2 ? { flexDirection: "column" } : undefined}
+                                style={statuses.length > 1 ? { flexDirection: "column" } : undefined}
                               >
-                                {statuses.map(({ shift, status, completedByCall }, index) => (
-                                  <Fragment key={shift}>
-                                    {/* เมื่อมีทั้ง D และ N แสดงแบบเศษส่วน: D อยู่เหนือเส้น / N อยู่ใต้เส้น */}
-                                    {index > 0 && (
+                                {statuses.map(({ shift, status, completedByCall, label, visitCount }, index) => (
+                                  <Fragment key={`${shift}-${index}`}>
+                                    {/* แยก D/N ด้วยเส้นเดิม; ภายในผลัดเดียวกันแยกสีตามสถานะ */}
+                                    {index > 0 && statuses[index - 1].shift !== shift && (
                                       <span
                                         aria-hidden="true"
                                         style={{
@@ -2271,16 +2511,22 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                                           backgroundColor: "#E5E7EB",
                                           color: "#111827",
                                         } : {}),
-                                        ...(statuses.length === 2 ? {
+                                        ...(statuses.length > 1 ? {
                                           width: "100%",
                                           minHeight: 0,
                                           padding: 0,
                                           fontSize: 9,
                                         } : {}),
+                                        ...(visitCount > 0 ? {
+                                          fontSize: 9,
+                                          padding: 0,
+                                          whiteSpace: "nowrap",
+                                          overflowWrap: "normal",
+                                        } : {}),
                                       }}
                                     >
                                       {isFreeDateRangeDay && (status === "missed" || status === "overdue") &&
-                                        !showOtherShiftWithEntered ? null : shift}
+                                        !showOtherShiftWithEntered ? null : label}
                                       {completedByCall && <span className={styles.shiftCallLabel}>(โทร)</span>}
                                     </span>
                                   </Fragment>
@@ -2290,8 +2536,10 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                           </td>
                         );
                       })}
-                      <td className={styles.totalCell} title="รวมตรวจสำเร็จ (เขียวเข้ม) และกำลังตรวจ (เขียวอ่อน)">
-                        {item.completedTotal != null ? item.completedTotal + inProgressShiftCount : "-"}
+                      <td className={styles.totalCell} title="รวมตรวจสำเร็จ (เขียวเข้ม) และกำลังตรวจ (เขียวอ่อน) ตามประเภทรายงานที่เลือก">
+                        {showPlanned && item.completedTotal == null
+                          ? "-"
+                          : (showPlanned ? (item.completedTotal ?? 0) + inProgressShiftCount : 0) + otherInspectionTotal}
                       </td>
                     </tr>
                     <tr className={styles.noteRow}>
@@ -2303,6 +2551,10 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                       <td colSpan={32} className={styles.liabilityCell}>
                         วงเงินรับผิดชอบ : {item.liabilityAmount || "-"}
                       </td>
+                    </tr>
+                    {/* Absorb extra height from the merged information cells, not the calendar. */}
+                    <tr className={styles.calendarSpacerRow} aria-hidden="true">
+                      <td colSpan={32} />
                     </tr>
                   </Fragment>
                   );
@@ -2402,8 +2654,33 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                   <span style={{ color: "#000000" }}>{color} = {label}</span>
                 </span>
               ))}
+              {showOther && (
+                <>
+                  {([
+                    { marks: ["D+R1", "N+R1"], status: "completed", label: "ตรวจตามแผนสำเร็จและงานติดตาม / มอบหมายตรวจครบ 1 ครั้ง" },
+                    { marks: ["D(R1)", "N(R1)"], status: "completed", label: "งานติดตาม / มอบหมาย ตรวจเข้า-ออกครบ 1 ครั้ง โดยไม่มีผลตรวจตามแผนสำเร็จที่แสดง" },
+                    { marks: ["D(R1)", "N(R1)"], status: "checkin", label: "งานติดตาม / มอบหมาย เข้าตรวจแล้วแต่ยังไม่ออก 1 ครั้ง" },
+                  ] as const).map(({ marks, status, label }) => (
+                    <span key={`${marks[0]}-${status}`} style={{ display: "inline-flex", alignItems: "center", gap: 6, maxWidth: "100%", color: "#000000" }}>
+                      {marks.map((mark) => (
+                        <span
+                          key={mark}
+                          className={`${styles.shiftMark} ${status === "completed" ? styles.shiftCompleted : styles.shiftCheckin}`}
+                          style={{ flex: "0 0 auto", minWidth: 44, minHeight: 20, padding: "2px 5px", whiteSpace: "nowrap" }}
+                        >
+                          {mark}
+                        </span>
+                      ))}
+                      <span>{label}</span>
+                    </span>
+                  ))}
+                  <span style={{ color: "#000000" }}>R = จำนวนครั้งที่ตรวจติดตาม / มอบหมาย (รวมคนเดิมตรวจซ้ำ เริ่มที่ R1) นับในคอลัมน์รวมตามตัวกรองที่เลือก</span>
+                </>
+              )}
             </div>
-            <div style={{ marginTop: 8, color: "#000000" }}>ไม่มีแผน = ช่องว่าง</div>
+            <div style={{ marginTop: 8, color: "#000000" }}>
+              {showOther ? "ไม่มีผลตรวจที่เลือกแสดงและไม่มีแผนที่เลือกแสดง = ช่องว่าง" : "ไม่มีแผน = ช่องว่าง"}
+            </div>
           </div>
         </section>
       </div>

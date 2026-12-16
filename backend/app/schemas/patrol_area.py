@@ -93,6 +93,10 @@ class PatrolAreaSearchResponse(BaseModel):
         max_length=DBConstants.LOCATION_DETAIL_LENGTH,
     )
 
+    supervisor: str | None = Field(default=None, max_length=200)
+    telephone: str | None = Field(default=None, max_length=30)
+    liability_amount: str | None = Field(default=None, max_length=100)
+
     latitude: Decimal = Field(
         ...,
         ge=Decimal("-90"),
@@ -247,5 +251,61 @@ class PatrolAreaLocationUpdateResponse(BaseModel):
         ...,
         ge=0,
     )
+
+    updated_at: datetime
+
+
+# =========================================================
+# แก้ไขข้อมูลหน่วยงาน (แยกจากการแก้ไขพิกัด)
+# =========================================================
+
+
+class PatrolAreaDetailsUpdateRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    employee_code: str = Field(
+        ...,
+        min_length=1,
+        max_length=DBConstants.EMPLOYEE_CODE_LENGTH,
+    )
+
+    location_id: int = Field(..., gt=0)
+    department_id: int = Field(..., gt=0)
+    division_id: int = Field(..., gt=0)
+    route_id: int = Field(..., gt=0)
+
+    # ต้องส่งทั้ง 4 ฟิลด์; null หมายถึงล้างค่าเดิม
+    # จำกัดความยาวตาม SiteLocation Model และตรวจซ้ำใน Service
+    location_detail: str | None = Field(
+        ...,
+        max_length=DBConstants.LOCATION_DETAIL_LENGTH,
+    )
+    supervisor: str | None = Field(..., max_length=200)
+    telephone: str | None = Field(..., max_length=30)
+    liability_amount: str | None = Field(..., max_length=100)
+
+
+class PatrolAreaDetailsUpdateResponse(BaseModel):
+    model_config = ConfigDict(
+        from_attributes=True,
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    location_id: int = Field(..., gt=0)
+    department_id: int = Field(..., gt=0)
+    division_id: int = Field(..., gt=0)
+    route_id: int = Field(..., gt=0)
+
+    location_detail: str | None = Field(
+        ...,
+        max_length=DBConstants.LOCATION_DETAIL_LENGTH,
+    )
+    supervisor: str | None = Field(..., max_length=200)
+    telephone: str | None = Field(..., max_length=30)
+    liability_amount: str | None = Field(..., max_length=100)
 
     updated_at: datetime

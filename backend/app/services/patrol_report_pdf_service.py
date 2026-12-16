@@ -319,6 +319,7 @@ class PatrolReportPdfWorkItem:
     sequence_no: int
     work_item_name: str
     work_item_detail: str
+    work_item_code: str = ""
     image_paths: tuple[str, ...] = ()
 
 
@@ -400,6 +401,7 @@ class PatrolReportPdfRow:
     call_image_paths: tuple[str, ...] = ()
     planned_work_report: PatrolReportPdfPlannedWorkReport | None = None
     planned_include_images: bool = False
+    is_supplemental: bool = False
 
 
 @dataclass(frozen=True)
@@ -635,9 +637,10 @@ class PatrolReportPdfService:
     # ===== รายละเอียดบันทึกตามแผน (สองคอลัมน์): ปรับขนาดจากตรงนี้ =====
     PLANNED_COLUMN_WIDTH_MM = 92.5
     PLANNED_COLUMN_GAP_MM = 3
-    PLANNED_FONT_SIZE = 8
+    PLANNED_FONT_SIZE = 7
     PLANNED_FONT_LEADING = 11
-    PLANNED_HEADING_FONT_SIZE = 9
+    PLANNED_HEADING_FONT_SIZE = 8
+    PLANNED_SUBHEADING_FONT_SIZE = 7.5
     PLANNED_HEADING_LEADING = 12
     PLANNED_STAFF_IMAGE_WIDTH_MM = 14
     PLANNED_STAFF_IMAGE_HEIGHT_MM = 18
@@ -1223,11 +1226,12 @@ class PatrolReportPdfService:
         db: Session,
         rows: list[PatrolReportPdfRow],
         include_images: bool,
+        supplemental: bool = False,
     ) -> list[PatrolReportPdfRow]:
-        """Batch load ONLY saved planned reports; never use lookup Case B templates.
+        """Batch load saved sections 1–7, never lookup Case B templates.
 
-        Do not join detail rows into vw_checkin_report: that would duplicate
-        patrol visits in the PDF's summary and corrupt progress counts.
+        Planned and committed supplemental reports share the section tables.
+        Do not join these rows into the summary view or change plan_mode.
         """
         time_record_ids = sorted({
             row.time_record_id for row in rows if row.time_record_id is not None
@@ -1238,11 +1242,42 @@ class PatrolReportPdfService:
         keys = {f"planned_tr_{index}": value
                 for index, value in enumerate(time_record_ids)}
         placeholders = ", ".join(f":{key}" for key in keys)
+        report_type_filter = "wr.report_type = 'planned'"
+        if supplemental:
+            # Older deployments may not yet have the supplemental schema.
+            required_columns = {
+                "work_report": {"report_type", "guard_shift_id"},
+                "work_report_item": {"work_report_id", "work_item_type_id", "is_active", "mark_flag"},
+                "work_report_item_type": {"work_item_type_id", "work_item_code", "is_active", "mark_flag"},
+            }
+            if any(
+                not columns.issubset(PatrolReportPdfService._get_view_columns(
+                    db=db, view_name=table_name,
+                ))
+                for table_name, columns in required_columns.items()
+            ):
+                return rows
+            # Same committed-save marker as the supplemental lookup service.
+            # EXISTS keeps one header per time_record even if there are items.
+            report_type_filter = """
+                wr.report_type = 'unplanned'
+                AND wr.guard_shift_id IS NOT NULL
+                AND EXISTS (
+                    SELECT 1
+                    FROM work_report_item marker
+                    JOIN work_report_item_type marker_type
+                      ON marker_type.work_item_type_id = marker.work_item_type_id
+                    WHERE marker.work_report_id = wr.work_report_id
+                      AND marker_type.work_item_code = 'supplemental_inspection'
+                      AND marker.is_active = 1 AND marker.mark_flag = 0
+                      AND marker_type.is_active = 1 AND marker_type.mark_flag = 0
+                )
+            """
         report_rows = db.execute(text(f"""
             SELECT wr.work_report_id, wr.time_record_id, wr.additional_note
             FROM work_report wr
             WHERE wr.time_record_id IN ({placeholders})
-              AND wr.report_type = 'planned'
+              AND ({report_type_filter})
               AND COALESCE(wr.is_active, 1) = 1
               AND COALESCE(wr.mark_flag, 0) = 0
               AND COALESCE(wr.report_status, 'active') <> 'cancelled'
@@ -1385,6 +1420,15 @@ class PatrolReportPdfService:
                 row,
                 planned_work_report=report_by_time_record.get(row.time_record_id),
                 planned_include_images=include_images,
+                is_supplemental=(
+                    supplemental and row.time_record_id in report_by_time_record
+                ),
+                display_status=(
+                    "เรียบร้อย(สุ่มตรวจ)"
+                    if supplemental and row.time_record_id in report_by_time_record
+                    and row.display_status == "เรียบร้อย(ติดตาม/มอบหมาย)"
+                    else row.display_status
+                ),
             )
             for row in rows
         ]
@@ -1479,6 +1523,12 @@ class PatrolReportPdfService:
             )
             for index, row in enumerate(report_rows, start=1)
         ]
+
+        # Saved supplemental sections are text details, not just photo details.
+        # Keep them available even when the export excludes photos.
+        pdf_rows = PatrolReportPdfService._attach_planned_work_reports(
+            db=db, rows=pdf_rows, include_images=include_images, supplemental=True,
+        )
 
         # รายละเอียด 2.x ใช้เฉพาะหน้าแนบรูปของงานนอกแผน
         # จึงโหลดเมื่อผู้ใช้เลือก include_images เพื่อลด query ที่ไม่จำเป็น
@@ -1605,6 +1655,11 @@ class PatrolReportPdfService:
             if "work_item_detail" in work_item_columns
             else "NULL AS work_item_detail"
         )
+        work_item_code_select = (
+            "wit.work_item_code"
+            if "work_item_code" in work_item_type_columns
+            else "NULL AS work_item_code"
+        )
 
         required_image_columns = {
             "time_record_image_id",
@@ -1659,6 +1714,7 @@ class PatrolReportPdfService:
                 wri.work_report_item_id,
                 wri.sequence_no AS item_sequence_no,
                 {work_item_detail_select},
+                {work_item_code_select},
                 wit.work_item_name,
                 {image_select_sql}
             FROM work_report wr
@@ -1737,12 +1793,18 @@ class PatrolReportPdfService:
                 "",
             )
 
+            work_item_code = PatrolReportPdfService._text(
+                db_row.get("work_item_code"),
+                "",
+            )
+
             item_entry = report_entry["items"].setdefault(
                 work_report_item_id,
                 {
                     "sequence_no": item_sequence_no,
                     "work_item_name": work_item_name,
                     "work_item_detail": work_item_detail,
+                    "work_item_code": work_item_code,
                     "image_paths": [],
                 },
             )
@@ -1773,6 +1835,7 @@ class PatrolReportPdfService:
                             sequence_no=item["sequence_no"],
                             work_item_name=item["work_item_name"],
                             work_item_detail=item["work_item_detail"],
+                            work_item_code=item.get("work_item_code", ""),
                             image_paths=tuple(item["image_paths"]),
                         )
                         for item in sorted_items
@@ -1783,11 +1846,14 @@ class PatrolReportPdfService:
         return [
             replace(
                 row,
-                work_report=work_reports_by_time_record.get(
-                    row.time_record_id
+                work_report=(
+                    replace(work_report, additional_note="")
+                    if row.is_supplemental and work_report is not None
+                    else work_report
                 ),
             )
             for row in rows
+            for work_report in [work_reports_by_time_record.get(row.time_record_id)]
         ]
 
     @staticmethod
@@ -2292,15 +2358,54 @@ class PatrolReportPdfService:
             or get_filter("employeeCode")
         )
         if employee_code is not None and str(employee_code).strip():
-            if (
-                has_column("employee_code")
-                and has_column("assignment_status")
-                and has_column("takeover_by")
+            if not has_column("employee_code"):
+                raise PatrolReportPdfBuildError(
+                    f"view {PatrolReportPdfService.VIEW_NAME} "
+                    "ไม่มีคอลัมน์ employee_code สำหรับกรองรายงาน"
+                )
+
+            # Match the Patrol Report web filter for call-only assignments.
+            # Use the exact call ID from the view, or the latest active call
+            # if no ID is available. Never match an older call by its author.
+            outer_view = f"`{PatrolReportPdfService.VIEW_NAME}`"
+            employee_code_expr = f"{outer_view}.`employee_code`"
+            if has_column("call_status") and (
+                has_column("assignment_call_id") or has_column("assignment_id")
             ):
+                call_id_expr = (
+                    f"{outer_view}.`assignment_call_id`"
+                    if has_column("assignment_call_id") else "NULL"
+                )
+                if has_column("assignment_id"):
+                    call_id_expr = f"""COALESCE({call_id_expr}, (
+                        SELECT latest_call.assignment_call_id
+                        FROM checkpoint_assignment_call latest_call
+                        WHERE latest_call.assignment_id = {outer_view}.`assignment_id`
+                          AND latest_call.is_active = 1
+                          AND latest_call.mark_flag = 0
+                        ORDER BY latest_call.assignment_call_id DESC
+                        LIMIT 1
+                    ))"""
+                no_time_record = (
+                    f"{outer_view}.`time_record_id` IS NULL"
+                    if has_column("time_record_id")
+                    else f"NULLIF(TRIM({employee_code_expr}), '') IS NULL"
+                )
+                employee_code_expr = f"""COALESCE((
+                    SELECT NULLIF(TRIM(call_recorder.created_by), '')
+                    FROM checkpoint_assignment_call call_recorder
+                    WHERE call_recorder.assignment_call_id = {call_id_expr}
+                      AND call_recorder.is_active = 1
+                      AND call_recorder.mark_flag = 0
+                      AND {outer_view}.`call_status` IN (1, 2, 3)
+                      AND ({no_time_record})
+                ), {employee_code_expr})"""
+
+            if has_column("assignment_status") and has_column("takeover_by"):
                 where_parts.append(
-                    """
+                    f"""
                     (
-                        `employee_code` = :employee_code
+                        {employee_code_expr} = :employee_code
                         OR (
                             `assignment_status` = 'pending'
                             AND `takeover_by` = :employee_code
@@ -2308,13 +2413,9 @@ class PatrolReportPdfService:
                     )
                     """.strip()
                 )
-                params["employee_code"] = str(employee_code).strip()
             else:
-                add_equals(
-                    column_name="employee_code",
-                    param_name="employee_code",
-                    value=employee_code,
-                )
+                where_parts.append(f"{employee_code_expr} = :employee_code")
+            params["employee_code"] = str(employee_code).strip()
 
         shift_type = (
             get_filter("shift_type")
@@ -3349,7 +3450,7 @@ class PatrolReportPdfService:
         story.append(main_table)
 
         if include_images or any(
-            row.plan_mode == "planned" and row.planned_work_report is not None
+            row.planned_work_report is not None
             for row in rows
         ):
             detail_rows = [
@@ -3366,8 +3467,7 @@ class PatrolReportPdfService:
                         and bool(row.work_report.items)
                     )
                     or (
-                        row.plan_mode == "planned"
-                        and row.planned_work_report is not None
+                        row.planned_work_report is not None
                     )
                 )
             ]
@@ -3607,9 +3707,14 @@ class PatrolReportPdfService:
         }
         status_text, status_color = status_config[row.call_status]
 
+        call_heading_style = styles["image_section_left"].clone(
+            "CallHeading",
+            fontSize=PatrolReportPdfService.PLANNED_HEADING_FONT_SIZE,
+        )
+
         def build_section_header(title: str) -> Table:
             table = Table(
-                [[Paragraph(title, styles["image_section_left"])]],
+                [[Paragraph(title, call_heading_style)]],
                 colWidths=[188 * mm],
                 hAlign="CENTER",
             )
@@ -3803,19 +3908,122 @@ class PatrolReportPdfService:
             if person.name_prefix and not name.startswith(person.name_prefix):
                 name = f"{person.name_prefix} {name}".strip()
             title = " - ".join(part for part in (person.position_name, name) if part)
-            parts = [f"{person.sequence_no}. {title}"]
-            # Empty appearance_issue means no irregularity was recorded.
-            parts.append(f"การแต่งกาย : {person.appearance_issue or 'ปกติ'}")
-            if person.item_note:
-                parts.append(f"ข้อมูลเพิ่มเติม : {person.item_note}")
-            detail = Paragraph(
-                "<br/>".join(html.escape(part) for part in parts),
-                styles["planned_text"],
-            )
             image = (
                 PatrolReportPdfService._planned_thumb_image(person.image_path, styles)
                 if include_images and person.image_path else ""
             )
+            text_style = styles["planned_text"]
+            # Match the actual paragraph width: outer cell padding 5+5 pt;
+            # with a photo, the text cell is width - 17 mm - 6 pt,
+            # with inner cell padding 2+2 pt.
+            detail_width = width - 10 - (17 * mm if image else 0)
+            title_text = f"{person.sequence_no}. {title}"
+            position_text = person.position_name.strip()
+            has_position_spacing = bool(re.search(r"\s", position_text))
+            if has_position_spacing:
+                # Preserve the saved position's internal spaces before measuring.
+                position_text = re.sub(r"\s", "\u00a0", position_text)
+            prefix = f"{person.sequence_no}. "
+            suffix = f" - {name}" if name and position_text else ""
+            spaced_title = prefix + position_text + suffix
+
+            def staff_markup(value: str) -> str:
+                return html.escape(value).replace("\u00a0", "&#160;")
+
+            def fits_staff_line(value: str) -> bool:
+                # Measure using the same Paragraph and style as the final row.
+                probe = Paragraph(staff_markup(value) + "<br/>", text_style)
+                probe.wrap(detail_width, 100000)
+                lines = probe.blPara.lines
+                if len(lines) != 1:
+                    return False
+                line = lines[0]
+                spare = line[0] if isinstance(line, tuple) else line.extraSpace
+                return spare >= -0.000001
+
+            # When the complete title does not fit, move the entire name,
+            # including its separator, to the next line if it fits there.
+            name_line = f"- {name}"
+            move_name = bool(
+                position_text and name
+                and not fits_staff_line(spaced_title)
+                and fits_staff_line(name_line)
+            )
+            if move_name:
+                spaced_title = prefix + position_text
+                title_text = prefix + person.position_name.strip()
+
+            if has_position_spacing:
+                if fits_staff_line(spaced_title):
+                    title_markup = staff_markup(spaced_title)
+                else:
+                    lines: list[str] = []
+                    line = ""
+                    pending_space = ""
+                    # Treat each space-separated name/position word as a unit.
+                    # Only subdivide a word that cannot fit an empty line.
+                    for token in re.findall(r"\s+|\S+", spaced_title):
+                        if token.isspace():
+                            pending_space = token if line else ""
+                            continue
+                        candidate = line + pending_space + token
+                        if fits_staff_line(candidate):
+                            line = candidate
+                            pending_space = ""
+                            continue
+                        if line:
+                            lines.append(line)
+                            line = ""
+                        pending_space = ""
+                        if fits_staff_line(token):
+                            line = token
+                            continue
+                        # Exception for a single exceptionally long word:
+                        # prefer Thai word boundaries, then safe clusters.
+                        pieces = PatrolReportPdfService._group_pdf_tokens(
+                            PatrolReportPdfService._thai_pdf_tokens(token),
+                        ) or [token]
+                        for piece in pieces:
+                            if fits_staff_line(line + piece):
+                                line += piece
+                                continue
+                            if line:
+                                lines.append(line)
+                                line = ""
+                            if fits_staff_line(piece):
+                                line = piece
+                                continue
+                            for cluster in PatrolReportPdfService._safe_pdf_clusters(piece):
+                                if line and not fits_staff_line(line + cluster):
+                                    lines.append(line)
+                                    line = ""
+                                line += cluster
+                    if line:
+                        lines.append(line)
+                    title_markup = "<br/>".join(staff_markup(value) for value in lines)
+            else:
+                # No position whitespace: retain the previous layout path.
+                if pdfmetrics.stringWidth(
+                    title_text, text_style.fontName, text_style.fontSize,
+                ) <= detail_width:
+                    title_markup = html.escape(title_text)
+                else:
+                    title_markup = PatrolReportPdfService._wrap_thai_pdf_text(
+                        title_text,
+                        max_width=detail_width,
+                        font_name=text_style.fontName,
+                        font_size=text_style.fontSize,
+                    )
+            if move_name:
+                title_markup += "<br/>" + staff_markup(name_line)
+            # Empty appearance_issue means no irregularity was recorded.
+            parts = [
+                title_markup,
+                html.escape(f"การแต่งกาย : {person.appearance_issue or 'ปกติ'}"),
+            ]
+            if person.item_note:
+                parts.append(html.escape(f"ข้อมูลเพิ่มเติม : {person.item_note}"))
+            detail = Paragraph("<br/>".join(parts), text_style)
             if image:
                 inner = Table([[image, detail]],
                               colWidths=[17 * mm, width - 17 * mm - 6],
@@ -3893,7 +4101,7 @@ class PatrolReportPdfService:
             2: "2. การตรวจจุดรักษาการณ์ประจำวัน",
             3: "3. ตรวจสอบสมุดรายงาน (ระบุสิ่งผิดปกติ)",
             4: "4. การปฏิบัติหน้าที่ตามข้อปฏิบัติ (ระบุสิ่งที่ผิดปกติ)",
-            5: "5. ทรัพย์สินส่วนราชการของบริษัทฯ (ชำรุด ไม่พร้อมใช้งาน)",
+            5: "5. ทรัพย์สินส่วนกลางของบริษัทฯ (ชำรุด ไม่พร้อมใช้งาน)",
             6: "6. วิธี (สิ่งที่ให้คำแนะนำและปรับปรุง)",
             7: "7. สอบถามเหตุการณ์ที่ผ่านมาและอื่น ๆ",
         }
@@ -3920,6 +4128,15 @@ class PatrolReportPdfService:
 
         # Section 1: only headcount rows display numeric personnel totals.
         count_items = items_by_section[1]
+        headcount_text_style = styles["planned_text"].clone(
+            "PlannedHeadcountPosition", fontSize=unit.PLANNED_FONT_SIZE,
+        )
+        headcount_total_style = styles["planned_center"].clone(
+            "PlannedHeadcountTotal", fontSize=unit.PLANNED_FONT_SIZE,
+        )
+        headcount_absent_style = styles["planned_absent"].clone(
+            "PlannedHeadcountAbsent", fontSize=unit.PLANNED_FONT_SIZE,
+        )
         counts: list[list[Any]] = [[
             Paragraph(value, styles["planned_table_header"])
             for value in ("ลำดับ", "ตำแหน่ง", "รวม", "ขาดจุด", "หน่วย")
@@ -3927,17 +4144,17 @@ class PatrolReportPdfService:
         for item in count_items:
             counts.append([
                 Paragraph(f"1.{item.sequence_no}", styles["planned_center"]),
-                Paragraph(html.escape(item.section_item), styles["planned_text"]),
+                Paragraph(html.escape(item.section_item), headcount_text_style),
                 Paragraph(str(item.total_personnel) if item.total_personnel is not None
-                          else "-", styles["planned_center"]),
+                          else "-", headcount_total_style),
                 Paragraph(str(item.absent_personnel) if item.absent_personnel is not None
-                          else "-", styles["planned_absent"]),
-                Paragraph(html.escape(item.unit), styles["planned_center"]),
+                          else "-", headcount_absent_style),
+                Paragraph(html.escape(item.unit), headcount_total_style),
             ])
         if not count_items:
             counts.append([Paragraph("-", styles["planned_text"]), "", "", "", ""])
         headcounts = Table(counts,
-                           colWidths=[11*mm, 34*mm, 12*mm, 13*mm, 22.5*mm],
+                           colWidths=[11*mm, 44.5*mm, 12*mm, 13*mm, 12*mm],
                            repeatRows=1, hAlign="LEFT")
         headcounts.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
@@ -4111,6 +4328,9 @@ class PatrolReportPdfService:
                 report_type += f" | วันที่ตามแผน {row.plan_date_text}"
             type_background = colors.HexColor("#DCFCE7")
         else:
+            # Supplemental inspection remains an unplanned report header in the PDF.
+            # Its saved inspection sections appear later as a 2.x item, matching
+            # the ordinary outside-plan layout shown in the UI/PDF example.
             report_type = "งานอื่น ๆ (ติดตาม / มอบหมาย)"
             type_background = colors.HexColor("#DBEAFE")
 
@@ -4175,7 +4395,7 @@ class PatrolReportPdfService:
                             styles=styles,
                             max_height_mm=(
                                 PatrolReportPdfService.PLANNED_VISIT_IMAGE_MAX_HEIGHT_MM
-                                if row.plan_mode == "planned" else None
+                                if row.plan_mode == "planned" or row.is_supplemental else None
                             ),
                         ),
                         "",
@@ -4184,7 +4404,7 @@ class PatrolReportPdfService:
                             styles=styles,
                             max_height_mm=(
                                 PatrolReportPdfService.PLANNED_VISIT_IMAGE_MAX_HEIGHT_MM
-                                if row.plan_mode == "planned" else None
+                                if row.plan_mode == "planned" or row.is_supplemental else None
                             ),
                         ),
                     ]
@@ -4207,7 +4427,7 @@ class PatrolReportPdfService:
         if image_row_index is not None:
             row_heights[image_row_index] = (
                 PatrolReportPdfService.PLANNED_VISIT_IMAGE_ROW_HEIGHT_MM * mm
-                if row.plan_mode == "planned"
+                if row.plan_mode == "planned" or row.is_supplemental
                 else 42 * mm
             )
 
@@ -4327,9 +4547,9 @@ class PatrolReportPdfService:
 
         # Save a zero-size marker for every detail row so that the numbered
         # canvas can distinguish unit page ranges (also in mixed-mode exports).
-        # Only planned reports use the new per-unit page heading.
+        # Both saved planned and supplemental reports use per-unit page headings.
         planned_page_heading = (
-            row.plan_mode == "planned" and row.planned_work_report is not None
+            row.planned_work_report is not None
         )
         title_flowable: Any = (
             PatrolReportPdfPlannedUnitTitle(
@@ -4362,9 +4582,12 @@ class PatrolReportPdfService:
                 )
             )
 
-        # ReportLab flows these blocks immediately after the visit table,
-        # without a new PageBreak and without affecting outside-plan content.
-        if row.plan_mode == "planned" and row.planned_work_report is not None:
+        rendered_supplemental_sections = False
+
+        # Saved planned reports still render immediately after the visit table.
+        # Saved supplemental reports instead render inside their own 2.x work item,
+        # so that the outside-plan layout matches the desired PDF format.
+        if row.planned_work_report is not None and not row.is_supplemental:
             story.extend(
                 PatrolReportPdfService._build_planned_work_report_story(
                     report=row.planned_work_report,
@@ -4419,8 +4642,7 @@ class PatrolReportPdfService:
                     )
 
                     # จัดหัวข้อ 2.x + รูป + ข้อมูลเพิ่มเติมเป็นกลุ่มเดียว
-                    # และใช้เฉพาะเส้นแนวตั้งซ้าย/ขวาล้อมเนื้อหาด้านล่าง
-                    # ของ "สิ่งที่ดำเนินการเรียบร้อย" ตามแบบรายงาน.
+                    # ใช้กรอบครบสี่ด้านสำหรับทุกรายการ 2.x.
                     item_story: list[Any] = []
 
                     # หัวข้อหลักมีพื้นเทา + กรอบเต็ม และต่อกับเส้นข้างของเนื้อหา
@@ -4430,13 +4652,8 @@ class PatrolReportPdfService:
 
                     item_body_story: list[Any] = []
 
-                    # ถ้ามีหลายหัวข้องาน ให้เว้นช่องด้านในกรอบ
-                    # ไม่ใช้ Spacer ภายนอก เพราะจะทำให้เส้นซ้าย/ขวาขาด.
-                    if item_index > 0:
-                        item_body_story.append(Spacer(1, 3 * mm))
-
-                    # 2.1 / 2.2 ... ไม่มีกรอบบน-ล่าง
-                    # ใช้ Table แบบไม่มีเส้นเพื่อคง padding ซ้าย/ขวาของข้อความ.
+                    # หัวข้อ 2.x ทุกหัวข้อมีเส้นคั่นด้านล่างเต็มความกว้าง
+                    # และใช้เส้นขอบของ item_body_table เป็นกรอบด้านนอก.
                     item_heading = Table(
                         [[
                             Paragraph(
@@ -4453,6 +4670,8 @@ class PatrolReportPdfService:
                     item_heading.setStyle(
                         TableStyle(
                             [
+                                ("LINEBELOW", (0, 0), (-1, -1), 0.45,
+                                 colors.HexColor("#6B7280")),
                                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                                 ("LEFTPADDING", (0, 0), (-1, -1), 6),
                                 ("RIGHTPADDING", (0, 0), (-1, -1), 6),
@@ -4462,15 +4681,30 @@ class PatrolReportPdfService:
                         )
                     )
                     item_body_story.append(item_heading)
-                    item_body_story.append(Spacer(1, 1.5 * mm))
 
                     if item.image_paths:
+                        item_body_story.append(Spacer(1, 1.5 * mm))
                         item_body_story.extend(
                             PatrolReportPdfService._build_work_report_image_story(
                                 image_paths=item.image_paths,
                                 styles=styles,
                             )
                         )
+
+                    if (
+                        row.is_supplemental
+                        and item.work_item_code == "supplemental_inspection"
+                        and row.planned_work_report is not None
+                    ):
+                        item_body_story.extend(
+                            PatrolReportPdfService._build_planned_work_report_story(
+                                report=row.planned_work_report,
+                                styles=styles,
+                                include_images=row.planned_include_images,
+                                unit_title=title,
+                            )
+                        )
+                        rendered_supplemental_sections = True
 
                     if item.work_item_detail:
                         additional_detail_table = Table(
@@ -4525,8 +4759,8 @@ class PatrolReportPdfService:
                         )
                         item_body_story.append(additional_detail_table)
 
-                    # กรอบเนื้อหาด้านล่างใช้ "เฉพาะเส้นซ้ายและเส้นขวา"
-                    # ไม่มีเส้นบนและไม่มีเส้นล่าง.
+                    # ปิดกรอบครบสี่ด้านเต็มความกว้าง แม้ไม่มีรูป/หมายเหตุ
+                    # หรือเป็นรายละเอียดสุ่มตรวจ 1–7 แบบสองคอลัมน์.
                     item_body_table = Table(
                         [[item_body_story]],
                         colWidths=[188 * mm],
@@ -4536,15 +4770,8 @@ class PatrolReportPdfService:
                         TableStyle(
                             [
                                 (
-                                    "LINEBEFORE",
+                                    "BOX",
                                     (0, 0),
-                                    (0, -1),
-                                    0.45,
-                                    colors.HexColor("#6B7280"),
-                                ),
-                                (
-                                    "LINEAFTER",
-                                    (-1, 0),
                                     (-1, -1),
                                     0.45,
                                     colors.HexColor("#6B7280"),
@@ -4574,6 +4801,22 @@ class PatrolReportPdfService:
                             styles["detail_cell_left"],
                         )
                     )
+
+        if (
+            row.is_supplemental
+            and row.planned_work_report is not None
+            and not rendered_supplemental_sections
+        ):
+            # Fallback for data anomalies: keep the saved supplemental sections
+            # visible even if the 2.x marker row is missing from work_report_item.
+            story.extend(
+                PatrolReportPdfService._build_planned_work_report_story(
+                    report=row.planned_work_report,
+                    styles=styles,
+                    include_images=row.planned_include_images,
+                    unit_title=title,
+                )
+            )
 
         return story
 
@@ -5760,7 +6003,7 @@ class PatrolReportPdfService:
             "planned_section": ParagraphStyle(
                 "PlannedReportBlueSection",
                 parent=base_styles["Normal"],
-                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
+                fontName=PatrolReportPdfService.FONT_REGULAR_NAME,
                 fontSize=PatrolReportPdfService.PLANNED_HEADING_FONT_SIZE,
                 leading=PatrolReportPdfService.PLANNED_HEADING_LEADING,
                 textColor=colors.white,
@@ -5769,8 +6012,8 @@ class PatrolReportPdfService:
             "planned_site": ParagraphStyle(
                 "PlannedReportSiteHeading",
                 parent=base_styles["Normal"],
-                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
-                fontSize=PatrolReportPdfService.PLANNED_HEADING_FONT_SIZE,
+                fontName=PatrolReportPdfService.FONT_REGULAR_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_SUBHEADING_FONT_SIZE,
                 leading=PatrolReportPdfService.PLANNED_HEADING_LEADING,
             ),
             "planned_text": ParagraphStyle(
@@ -5792,15 +6035,15 @@ class PatrolReportPdfService:
             "planned_table_header": ParagraphStyle(
                 "PlannedReportHeadcountHeader",
                 parent=base_styles["Normal"],
-                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
-                fontSize=PatrolReportPdfService.PLANNED_FONT_SIZE - 0.5,
+                fontName=PatrolReportPdfService.FONT_REGULAR_NAME,
+                fontSize=PatrolReportPdfService.PLANNED_SUBHEADING_FONT_SIZE,
                 leading=PatrolReportPdfService.PLANNED_FONT_LEADING,
                 alignment=TA_CENTER,
             ),
             "planned_absent": ParagraphStyle(
                 "PlannedReportAbsent",
                 parent=base_styles["Normal"],
-                fontName=PatrolReportPdfService.FONT_BOLD_NAME,
+                fontName=PatrolReportPdfService.FONT_REGULAR_NAME,
                 fontSize=PatrolReportPdfService.PLANNED_FONT_SIZE,
                 leading=PatrolReportPdfService.PLANNED_FONT_LEADING,
                 alignment=TA_CENTER,

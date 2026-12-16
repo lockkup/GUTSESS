@@ -4,6 +4,9 @@ import styles from "./UnsavedChangesModal.module.css";
 
 type Props = {
   busy?: boolean;
+  description?: string;
+  saveLabel?: string;
+  saveDisabled?: boolean;
   onSave: () => void;
   onDiscard: () => void;
   onStay: () => void;
@@ -11,6 +14,9 @@ type Props = {
 
 export default function UnsavedChangesModal({
   busy = false,
+  description = "คุณได้แก้ไขข้อมูลในบันทึกรายงาน แต่ยังไม่ได้บันทึกรายงาน?",
+  saveLabel = "บันทึกรายงาน",
+  saveDisabled = false,
   onSave,
   onDiscard,
   onStay,
@@ -51,15 +57,16 @@ export default function UnsavedChangesModal({
         aria-describedby="unsaved-report-description"
       >
         <header className={styles.modalHeader}>
-          <h2 id="unsaved-report-title">มีข้อมูลที่ยังไม่ได้บันทึก</h2>
+          <h2 id="unsaved-report-title">
+            มีข้อมูลที่ยังไม่ได้บันทึก
+          </h2>
         </header>
 
         <div
           id="unsaved-report-description"
           className={styles.modalBody}
         >
-          คุณได้แก้ไขข้อมูลในบันทึกรายงาน
-          แต่ยังไม่ได้บันทึกรายงาน?
+          {description}
         </div>
 
         <div className={styles.modalActions}>
@@ -67,9 +74,9 @@ export default function UnsavedChangesModal({
             type="button"
             className={styles.saveButton}
             onClick={onSave}
-            disabled={busy}
+            disabled={busy || saveDisabled}
           >
-            {busy ? "กำลังบันทึก..." : "บันทึกรายงาน"}
+            {busy ? "กำลังบันทึก..." : saveLabel}
           </button>
 
           <button

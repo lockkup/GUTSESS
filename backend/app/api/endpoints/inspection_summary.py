@@ -66,6 +66,7 @@ def get_inspection_summary_monthly_report(
     ),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
+    include_other: bool = Query(default=False),
     db: Session = Depends(get_db),
 ) -> InspectionSummaryResponse:
     return InspectionSummaryService.get_monthly_report(
@@ -78,6 +79,7 @@ def get_inspection_summary_monthly_report(
         contract_code=contract_code,
         page=page,
         page_size=page_size,
+        include_other=include_other,
     )
 
 

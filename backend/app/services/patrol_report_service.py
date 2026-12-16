@@ -2452,6 +2452,45 @@ def _get_patrol_report_planned_rows(
             BETWEEN :workday_start AND :workday_end
         """
 
+    # รายการโทรตรวจที่ยังไม่มี TimeRecord ใช้ผู้บันทึกการโทรจริง
+    # เลือก call ID เดียวกับ view; ถ้าไม่มี ID ใช้รายการล่าสุดที่ active
+    # โดยไม่ JOIN ทุกบันทึกโทรของ assignment จนรายงานเกิดรายการซ้ำ
+    employee_code_expr = f"v.{PatrolReportConstants.COLUMN_EMPLOYEE_CODE}"
+    call_recorder_join = ""
+    if PatrolReportConstants.COLUMN_CALL_STATUS in view_column_names:
+        call_id_expr = (
+            f"v.{ASSIGNMENT_CALL_ID_COLUMN}"
+            if ASSIGNMENT_CALL_ID_COLUMN in view_column_names else "NULL"
+        )
+        if ASSIGNMENT_ID_COLUMN in view_column_names:
+            call_id_expr = f"""COALESCE({call_id_expr}, (
+                SELECT latest_call.assignment_call_id
+                FROM checkpoint_assignment_call latest_call
+                WHERE latest_call.assignment_id = v.{ASSIGNMENT_ID_COLUMN}
+                  AND latest_call.is_active = 1
+                  AND latest_call.mark_flag = 0
+                ORDER BY latest_call.assignment_call_id DESC
+                LIMIT 1
+            ))"""
+        if {ASSIGNMENT_CALL_ID_COLUMN, ASSIGNMENT_ID_COLUMN} & view_column_names:
+            no_time_record = (
+                f"v.{TIME_RECORD_ID_COLUMN} IS NULL"
+                if TIME_RECORD_ID_COLUMN in view_column_names
+                else f"NULLIF(TRIM({employee_code_expr}), '') IS NULL"
+            )
+            call_recorder_join = f"""
+                LEFT JOIN checkpoint_assignment_call call_recorder
+                    ON call_recorder.assignment_call_id = {call_id_expr}
+                    AND call_recorder.is_active = 1
+                    AND call_recorder.mark_flag = 0
+                    AND v.{PatrolReportConstants.COLUMN_CALL_STATUS} IN (1, 2, 3)
+                    AND ({no_time_record})
+            """
+            employee_code_expr = (
+                "COALESCE(NULLIF(TRIM(call_recorder.created_by), ''), "
+                f"{employee_code_expr})"
+            )
+
     sql_parts = [
         f"""
         SELECT
@@ -2476,7 +2515,7 @@ def _get_patrol_report_planned_rows(
             {time_record_id_select},
             {checkin_image_select},
             {checkout_image_select},
-            v.{PatrolReportConstants.COLUMN_EMPLOYEE_CODE},
+            {employee_code_expr} AS {PatrolReportConstants.COLUMN_EMPLOYEE_CODE},
             {operator_first_name_select},
             {operator_last_name_select},
             v.{PatrolReportConstants.COLUMN_POSITION_NAME},
@@ -2495,9 +2534,10 @@ def _get_patrol_report_planned_rows(
             {assignment_call_id_select},
             NULL AS last_inspection_date
         FROM {PatrolReportConstants.VIEW_NAME} v
+        {call_recorder_join}
         LEFT JOIN employees em_operator
             ON em_operator.employee_code
-                = v.{PatrolReportConstants.COLUMN_EMPLOYEE_CODE}
+                = {employee_code_expr}
         WHERE {workday_condition}
           AND v.{PatrolReportConstants.COLUMN_ASSIGNMENT_STATUS} IN (
               '{PatrolReportConstants.STATUS_COMPLETED}',
@@ -2543,8 +2583,7 @@ def _get_patrol_report_planned_rows(
             sql_parts.append(
                 f"""
                 AND (
-                    v.{PatrolReportConstants.COLUMN_EMPLOYEE_CODE}
-                        = :employee_code
+                    {employee_code_expr} = :employee_code
                     OR (
                         v.{PatrolReportConstants.COLUMN_ASSIGNMENT_STATUS}
                             = '{PatrolReportConstants.STATUS_PENDING}'
@@ -2555,7 +2594,7 @@ def _get_patrol_report_planned_rows(
             )
         else:
             sql_parts.append(
-                f"AND v.{PatrolReportConstants.COLUMN_EMPLOYEE_CODE} = :employee_code",
+                f"AND {employee_code_expr} = :employee_code",
             )
         params["employee_code"] = employee_code.strip()
 

@@ -74,8 +74,8 @@ class WorkReportPersonnelEmployeeLookupResponse(BaseModel):
 
     employee_code: str = Field(
         ...,
-        min_length=DBConstants.EMPLOYEE_CODE_LENGTH,
-        max_length=DBConstants.EMPLOYEE_CODE_LENGTH,
+        min_length=1,
+        max_length=10,
     )
 
     name_prefix: str | None = Field(
@@ -167,8 +167,8 @@ def get_work_report_personnel(
 def lookup_work_report_personnel_employee(
     employee_code: str = Path(
         ...,
-        min_length=DBConstants.EMPLOYEE_CODE_LENGTH,
-        max_length=DBConstants.EMPLOYEE_CODE_LENGTH,
+        min_length=1,
+        max_length=10,
     ),
     db: Session = Depends(get_db),
 ) -> WorkReportPersonnelEmployeeLookupResponse:

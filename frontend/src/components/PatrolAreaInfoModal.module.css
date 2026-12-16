@@ -563,6 +563,114 @@
 }
 
 /* =========================
+   ส่วนแก้ไขข้อมูลหน่วยงาน
+========================= */
+
+.detailsEditButton {
+  margin: 0 0 12px;
+
+  color: #ffffff;
+  background: #005b86;
+  border-color: #005b86;
+}
+
+.detailsEditButton:hover:not(:disabled) {
+  background: #024b76;
+}
+
+.detailsForm {
+  display: grid;
+  gap: 12px;
+
+  min-width: 0;
+  margin-top: 12px;
+}
+
+.detailsField {
+  display: grid;
+  gap: 5px;
+
+  min-width: 0;
+
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.detailsInput,
+.detailsTextarea {
+  display: block;
+
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+
+  padding: 9px 10px;
+  box-sizing: border-box;
+
+  color: #082f49;
+  background: #ffffff;
+
+  border: 1px solid #79a8ed;
+  border-radius: 8px;
+
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.detailsTextarea {
+  resize: vertical;
+  min-height: 68px;
+}
+
+.detailsInput:focus,
+.detailsTextarea:focus {
+  border-color: #1762ae;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(23, 98, 174, 0.12);
+}
+
+.detailsInput:disabled,
+.detailsTextarea:disabled {
+  background: #f8fafc;
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.detailsActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+
+  margin: 0 0 12px;
+}
+
+.detailsActions .primaryButton,
+.detailsActions .secondaryButton {
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+}
+
+.detailsActions .primaryButton:disabled,
+.detailsActions .secondaryButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.detailsActions .primaryButton:disabled {
+  background: #005b86;
+}
+
+.detailsEditButton:focus-visible,
+.detailsActions button:focus-visible {
+  outline: 3px solid #1762ae;
+  outline-offset: 3px;
+}
+
+/* =========================
    Mobile
 ========================= */
 

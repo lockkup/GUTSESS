@@ -15,7 +15,7 @@
   --plan-note-font-size: 13px;
   --plan-note-counter-font-size: 12px;
   --plan-add-button-font-size: 13px;
-  --plan-action-link-font-size: 13px;
+  --plan-action-link-font-size: 10px;
   --plan-footer-button-font-size: 17px;
   --plan-status-font-size: 13px;
   --plan-staffing-summary-font-size: 12px;
@@ -185,27 +185,32 @@
    ============================================================ */
 
 .headcountTable th:first-child {
-  width: 15%;
+  width: 12%;
 }
 
 .headcountTable th:nth-child(2) {
-  width: 32%;
+  width: 52%;
 }
 
 .headcountTable th:nth-child(3) {
-  width: 15%;
+  width: 10%;
 }
 
 .headcountTable th:nth-child(4) {
-  width: 17%;
+  width: 14%;
 }
 
 .headcountTable th:nth-child(5) {
-  width: 21%;
+  width: 12%;
 }
 
 .headcountTable td:not(:nth-child(2)) {
   text-align: center;
+}
+
+.headcountTable td:nth-child(2),
+.headcountTable td:nth-child(2) .editLink {
+  text-align: left;
 }
 
 /* ============================================================

@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.core import get_db
 from app.core.constants import DBConstants
+from app.core.security.request_actor import extract_actor_employee_code
 from app.schemas.work_report import (
     WorkReportAction,
     WorkReportCreate,
@@ -138,6 +139,105 @@ def change_planned_report_guard_shift(
         db=db,
         time_record_id=time_record_id,
         payload=payload,
+    )
+
+
+# ============================================================
+# Supplemental inspection - existing unplanned report only
+# Reuse ESS legacy request actor extraction (employee-code header or
+# existing employee-code Bearer value); no new JWT requirement.
+# This is not cryptographic authentication. A trusted authentication
+# layer is required before exposing these routes in production.
+# ============================================================
+
+@router.get(
+    "/supplemental/time-record/{time_record_id}",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_supplemental_report_by_time_record_id(
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+    caller_employee_code: str = Depends(extract_actor_employee_code),
+) -> WorkReportResponse:
+    return WorkReportService.get_supplemental_report_by_time_record_id(
+        db=db,
+        time_record_id=time_record_id,
+        caller_employee_code=caller_employee_code,
+    )
+
+
+@router.post(
+    "/supplemental/time-record/{time_record_id}/ensure",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def ensure_supplemental_report_for_time_record(
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+    caller_employee_code: str = Depends(extract_actor_employee_code),
+) -> WorkReportResponse:
+    return WorkReportService.ensure_supplemental_report_for_time_record(
+        db=db,
+        time_record_id=time_record_id,
+        caller_employee_code=caller_employee_code,
+    )
+
+
+@router.put(
+    "/supplemental/time-record/{time_record_id}/draft",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def save_supplemental_report_draft(
+    payload: WorkReportPlannedDraftSave,
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+    caller_employee_code: str = Depends(extract_actor_employee_code),
+) -> WorkReportResponse:
+    return WorkReportService.save_supplemental_report_draft(
+        db=db,
+        time_record_id=time_record_id,
+        payload=payload,
+        caller_employee_code=caller_employee_code,
+    )
+
+
+@router.patch(
+    "/supplemental/time-record/{time_record_id}/draft",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def patch_supplemental_report_draft(
+    payload: WorkReportPlannedDraftPatch,
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+    caller_employee_code: str = Depends(extract_actor_employee_code),
+) -> WorkReportResponse:
+    return WorkReportService.patch_supplemental_report_draft(
+        db=db,
+        time_record_id=time_record_id,
+        payload=payload,
+        caller_employee_code=caller_employee_code,
+    )
+
+
+@router.patch(
+    "/supplemental/time-record/{time_record_id}/guard-shift",
+    response_model=WorkReportResponse,
+    status_code=status.HTTP_200_OK,
+)
+def change_supplemental_report_guard_shift(
+    payload: WorkReportPlannedGuardShiftChange,
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+    caller_employee_code: str = Depends(extract_actor_employee_code),
+) -> WorkReportResponse:
+    return WorkReportService.change_supplemental_report_guard_shift(
+        db=db,
+        time_record_id=time_record_id,
+        payload=payload,
+        caller_employee_code=caller_employee_code,
     )
 
 

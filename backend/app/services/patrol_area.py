@@ -24,6 +24,8 @@ from app.models.route import Route
 from app.models.route_site_location import RouteSiteLocation
 from app.models.site_location import SiteLocation
 from app.schemas.patrol_area import (
+    PatrolAreaDetailsUpdateRequest,
+    PatrolAreaDetailsUpdateResponse,
     PatrolAreaLocationUpdateRequest,
     PatrolAreaLocationUpdateResponse,
     PatrolAreaSearchResponse,
@@ -224,6 +226,15 @@ class PatrolAreaService:
                 ),
                 SiteLocation.location_detail.label(
                     "location_detail"
+                ),
+                SiteLocation.supervisor.label(
+                    "supervisor"
+                ),
+                SiteLocation.telephone.label(
+                    "telephone"
+                ),
+                SiteLocation.liability_amount.label(
+                    "liability_amount"
                 ),
                 SiteLocation.latitude.label(
                     "latitude"
@@ -798,5 +809,156 @@ class PatrolAreaService:
             longitude=site_location.longitude,
             radius_meter=int(site_location.radius_meter),
             grace_meter=int(site_location.grace_meter),
+            updated_at=site_location.updated_at,
+        )
+
+    @staticmethod
+    def update_patrol_area_details(
+        db: Session,
+        payload: PatrolAreaDetailsUpdateRequest,
+    ) -> PatrolAreaDetailsUpdateResponse:
+        """แก้ไขเฉพาะข้อมูลหน่วยงาน ไม่แก้ไขพิกัดหรือรัศมี.
+
+        รับรหัสพนักงานจาก payload ตามรูปแบบเดิมของระบบ ESS
+        เพื่อตรวจสอบข้อมูลพนักงานและบันทึก updated_by
+        ไม่ตรวจสิทธิ์หรือช่วงวันที่อนุญาตแก้ไขพิกัด
+        การตรวจรหัสพนักงานไม่ใช่การยืนยันตัวตนของคำขอ API
+        """
+        clean_employee_code = payload.employee_code.strip()
+
+        employee_exists = db.scalar(
+            select(Employees.employee_code)
+            .where(
+                Employees.employee_code == clean_employee_code,
+                Employees.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        if employee_exists is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=EMPLOYEE_NOT_FOUND_DETAIL,
+            )
+
+        # ตรวจความถูกต้องของความสัมพันธ์จริง ไม่ใช่การจำกัดสิทธิ์พนักงาน
+        route_site_location_id = db.scalar(
+            select(
+                RouteSiteLocation.route_site_location_id
+            )
+            .select_from(RouteSiteLocation)
+            .join(
+                Divisions,
+                RouteSiteLocation.division_id
+                == Divisions.division_id,
+            )
+            .join(
+                Department,
+                Divisions.department_id
+                == Department.department_id,
+            )
+            .join(
+                Route,
+                RouteSiteLocation.routes_id
+                == Route.route_id,
+            )
+            .where(
+                RouteSiteLocation.location_id
+                == payload.location_id,
+                RouteSiteLocation.division_id
+                == payload.division_id,
+                RouteSiteLocation.routes_id
+                == payload.route_id,
+                Divisions.department_id
+                == payload.department_id,
+
+                RouteSiteLocation.mark_flag.is_(False),
+                RouteSiteLocation.is_active.is_(True),
+                RouteSiteLocation.effective_from
+                <= func.current_date(),
+                or_(
+                    RouteSiteLocation.effective_to.is_(None),
+                    RouteSiteLocation.effective_to
+                    >= func.current_date(),
+                ),
+
+                Route.is_active.is_(True),
+                Divisions.is_active.is_(True),
+                Department.is_active.is_(True),
+            )
+            .limit(1)
+        )
+
+        if route_site_location_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "ข้อมูลหน่วยงานหรือเส้นทางเปลี่ยนแปลงแล้ว "
+                    "กรุณาปิดและเปิดข้อมูลหน่วยงานใหม่"
+                ),
+            )
+
+        # ตรวจความยาวตาม SiteLocation Model เดิมก่อนเขียนข้อมูล
+        field_limits = {
+            "location_detail": DBConstants.LOCATION_DETAIL_LENGTH,
+            "supervisor": 200,
+            "telephone": 30,
+            "liability_amount": 100,
+        }
+        values: dict[str, str | None] = {}
+        for field_name, max_length in field_limits.items():
+            raw_value = getattr(payload, field_name)
+            value = raw_value.strip() or None if raw_value is not None else None
+            if value is not None and len(value) > max_length:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{field_name} ต้องมีความยาวไม่เกิน {max_length} ตัวอักษร",
+                )
+            values[field_name] = value
+
+        # Lock เฉพาะหน่วยงานเป้าหมาย และไม่แก้ไข latitude/longitude/radius
+        site_location = db.scalar(
+            select(SiteLocation)
+            .where(
+                SiteLocation.location_id == payload.location_id,
+                SiteLocation.mark_flag.is_(False),
+                SiteLocation.is_active.is_(True),
+            )
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        )
+        if site_location is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="ไม่พบข้อมูลหน่วยงานที่ต้องการแก้ไข",
+            )
+
+        site_location.location_detail = values["location_detail"]
+        site_location.supervisor = values["supervisor"]
+        site_location.telephone = values["telephone"]
+        site_location.liability_amount = values["liability_amount"]
+        site_location.updated_by = clean_employee_code
+
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=INVALID_REFERENCE_DETAIL,
+            ) from exc
+        except Exception:
+            db.rollback()
+            raise
+
+        db.refresh(site_location)
+        return PatrolAreaDetailsUpdateResponse(
+            location_id=int(site_location.location_id),
+            department_id=payload.department_id,
+            division_id=payload.division_id,
+            route_id=payload.route_id,
+            location_detail=site_location.location_detail,
+            supervisor=site_location.supervisor,
+            telephone=site_location.telephone,
+            liability_amount=site_location.liability_amount,
             updated_at=site_location.updated_at,
         )

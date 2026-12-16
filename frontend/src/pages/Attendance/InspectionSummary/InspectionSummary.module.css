@@ -154,6 +154,44 @@
   font-weight: 800;
 }
 
+/* ตัวเลือกประเภทรายงาน: ตามแผน / งานอื่น ๆ */
+.reportTypeRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  min-height: 38px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid #cdd8e7;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.reportTypeOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #203b60;
+  font-size: var(--inspection-filter-label-font-size);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.reportTypeOption input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: #1b578f;
+  cursor: pointer;
+}
+
+.reportTypeOption input[type="checkbox"]:focus-visible {
+  outline: 3px solid rgba(28, 89, 153, 0.23);
+  outline-offset: 2px;
+}
+
 .filterGrid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -375,6 +413,10 @@
 /* ข้อมูลในคอลัมน์ความถี่การตรวจ: ชิดซ้ายทุกบรรทัด โดยไม่กระทบยอดวัน/คืน */
 .inspectionTable .mainRow > td:nth-child(4) { text-align: left; }
 
+.pendingInspectionFrequency {
+  color: #DC2626;
+}
+
 .code {
   display: block;
   font-size: var(--inspection-table-code-font-size);
@@ -390,7 +432,9 @@
 .siteName { margin-bottom: 6px; font-size: var(--inspection-site-name-font-size); font-weight: 700; }
 .siteDetail { margin-top: 2px; color: #111111; font-size: var(--inspection-site-detail-font-size); }
 
-.mainRow td { height: 29px; }
+/* Keep the calendar at its normal height; only stacked marks may expand it. */
+.mainRow { height: 29px; }
+.mainRow > td:not([rowspan]) { height: 29px; }
 .dayCell { padding: 0 !important; min-width: 31px; background: #fff; }
 .disabledDayCell {
   background: repeating-linear-gradient(135deg, #f7f8fa 0, #f7f8fa 5px, #e9edf2 6px) !important;
@@ -406,11 +450,18 @@
 }
 
 
+.noteRow { height: 25px; }
 .noteRow td {
   height: 25px;
   padding: 3px 9px;
   font-size: var(--inspection-note-font-size);
   white-space: nowrap;
+}
+/* Auto-height row takes only the excess height of the six merged cells. */
+.inspectionTable .calendarSpacerRow > td {
+  padding: 0 0 1px;
+  border: 0;
+  box-shadow: inset 0 -1px var(--line);
 }
 .agreementCell { color: #c25a68; }
 .agreementCell span { font-weight: 700; }
@@ -641,3 +692,37 @@
 
 /* ครบกรอบ 7 วันแล้ว แต่ไม่มีการเข้าตรวจเลย */
 .shiftOverdue { background-color: #de3d42; color: #ffffff; }
+
+/* งานอื่น ๆ: ให้ข้อความ D+R / D(R) อยู่ภายในช่องวันเดิม
+   รองรับจำนวน R หลายหลักโดยตัดบรรทัดเมื่อพื้นที่ไม่พอ
+   ไม่เปลี่ยนความกว้างคอลัมน์ สีสถานะ หรือรูปแบบคำอธิบายใต้ตาราง */
+.dayCell .shiftMark {
+  max-width: 100%;
+  white-space: normal !important;
+  overflow-wrap: anywhere !important;
+}
+
+/* หลายสถานะในวันเดียวกัน: index.tsx จัดเรียงจากบนลงล่าง
+   กำหนดความสูงขั้นต่ำต่อรายการ เพื่อไม่ให้ข้อความและสีทับกัน
+   คงความกว้างคอลัมน์วันที่และสีเดิมทั้งหมด */
+.dayCell .shiftMarks:has(.shiftMark ~ .shiftMark) {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.dayCell .shiftMarks:has(.shiftMark ~ .shiftMark) .shiftMark {
+  flex: 1 0 auto;
+  width: 100%;
+  min-height: 15px !important;
+  border-left: 0;
+}
+
+/* แยกสองสถานะในผลัดเดียวกัน; เส้นแบ่ง D/N จาก TSX คงเดิม */
+.dayCell .shiftMark + .shiftMark {
+  border-top: 1px solid rgba(255, 255, 255, 0.55);
+}
+
+/* เผื่อพื้นที่สำหรับข้อความ (โทร) ที่แสดงสองบรรทัด */
+.dayCell .shiftMarks:has(.shiftMark ~ .shiftMark) .shiftCallMark {
+  min-height: 24px !important;
+}

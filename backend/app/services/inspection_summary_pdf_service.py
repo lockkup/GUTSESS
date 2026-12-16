@@ -386,26 +386,129 @@ class _RowLogic:
                 return 'overdue'
         return 'missed'
 
-    def display_cells(self):
-        bands = self.weekly_bands() + self.exact_bands()
-        cells, checkins = [], 0
+    def other_counts(self, day, shift):
+        entry = self.days.get(day)
+        prefix = 'other_day' if shift == 1 else 'other_night'
+        return (getattr(entry, prefix + '_completed', 0) or 0,
+                getattr(entry, prefix + '_checkin', 0) or 0)
+
+    def has_other_completed_in_cycle(self, start, end, reference, required_shift=None):
+        # Same effective cycle / Rule Set / mode as the web report. The
+        # visit must match a shift with a confirmed plan in this cycle.
+        rule, mode = self.rid(reference), self.mode(reference)
+        allowed, days = set(), []
+        for d, entry in self.days.items():
+            if not 1 <= d <= self.end:
+                continue
+            if not start <= self.dt(d) <= min(end, self.today):
+                continue
+            if self.rid(d) != rule or self.mode(d) != mode:
+                continue
+            days.append(d)
+            if entry.planned_day > 0:
+                allowed.add(1)
+            if entry.planned_night > 0:
+                allowed.add(2)
+        return any(self.other_counts(d, shift)[0] > 0
+                   for d in days for shift in allowed
+                   if required_shift is None or shift == required_shift)
+
+    def suppress_band_with_other(self, band):
+        lo, hi = band
+        if self.mode(lo) == 'WEEKLY' and lo >= 22 and hi >= 28:
+            hi = self.end
+        return self.has_other_completed_in_cycle(self.dt(lo), self.dt(hi), lo)
+
+    def combined_overdue_status(self, day, shift, status):
+        if status != 'overdue':
+            return status
+        selected = self.dt(day)
+        events = self.plan_events(day, shift)
+        mode = self.mode(day, events)
+
+        def visit(start, end, required_shift=None):
+            return self.has_other_completed_in_cycle(start, end, day, required_shift)
+
+        def calendar_visit(lo, hi, required_shift=None):
+            return visit(self.dt(lo), self.dt(hi), required_shift)
+
+        if mode == 'DAILY':
+            relieved = calendar_visit(day, day, shift)
+        elif mode == 'WEEKLY':
+            lo = min((day - 1) // 7 * 7 + 1, 22)
+            hi = self.end if lo == 22 else min(lo + 6, self.end)
+            relieved = calendar_visit(lo, hi)
+        elif mode in ('SPLIT_MONTH', 'SPLIT_MONTH_WEEKDAY', 'FLEXIBLE_15'):
+            lo, hi = (1, min(15, self.end)) if day <= 15 else (16, self.end)
+            relieved = calendar_visit(lo, hi, shift if mode == 'FLEXIBLE_15' else None)
+        elif mode in ('FLEXIBLE_MONTHLY', 'EXACT_MONTHLY'):
+            relieved = calendar_visit(1, self.end)
+        else:
+            # FLEXIBLE_7 / FLEXIBLE_N / EXACT_7 / EXACT_15: confirmed closed runs only.
+            rule = self.rid(day)
+            runs = [e for e in events
+                    if (rule is None or e.schedule_rule_set_id is None or e.schedule_rule_set_id == rule)
+                    and e.rule_run_start_date is not None and e.rule_run_end_date is not None
+                    and e.rule_run_start_date <= selected <= e.rule_run_end_date < self.today]
+            relieved = bool(runs) and all(
+                self.dt(1) <= e.rule_run_start_date and e.rule_run_end_date <= self.dt(self.end)
+                and visit(e.rule_run_start_date, e.rule_run_end_date) for e in runs)
+        return 'missed' if relieved else status
+
+    def display_cells(self, *, include_planned=True, include_other=False):
+        combined = include_planned and include_other
+        bands = self.weekly_bands() + self.exact_bands() if include_planned else []
+        if combined:
+            bands = [band for band in bands if not self.suppress_band_with_other(band)]
+        cells, checkins, other_total = [], 0, 0
         for d in range(1, self.end + 1):
             band = any(lo <= d <= hi for lo, hi in bands)
-            statuses = [self.status(d, s) for s in SHIFTS]
-            checkins += statuses.count('checkin')
+            statuses = [self.status(d, shift) for shift in SHIFTS]
+            # Keep the existing planned check-in rule, only when selected.
+            if include_planned:
+                checkins += statuses.count('checkin')
             mode = self.mode(d)
-            marks = [(s, 'overdue' if band and st == 'missed' else st)
-                     for s, st in zip(SHIFTS, statuses) if st is not None]
-            show_other = mode in ('SPLIT_MONTH', 'FLEXIBLE_MONTHLY') and len(marks) == 2 and any(st in ('completed', 'checkin') for _, st in marks)
-            labels = []
-            for s, st in marks:
-                label = ('D' if s == 1 else 'N') if not (mode in FREE and st in ('missed', 'overdue') and not show_other) else ''
-                if st == 'completed' and any(e.counted_as_completed and e.completed_by_call
-                                             for e in self.result_events(d, s)):
-                    label += '\n(โทร)'
-                labels.append((st, label))
+            marks = []
+            marked_shifts = set()
+            for shift, status in zip(SHIFTS, statuses):
+                if combined:
+                    status = self.combined_overdue_status(d, shift, status)
+                if band and status == 'missed':
+                    status = 'overdue'
+                if not include_planned:
+                    status = None
+                label = 'D' if shift == 1 else 'N'
+                by_call = status == 'completed' and any(
+                    e.shift_id == shift and e.counted_as_completed and e.completed_by_call
+                    for e in self.by_day[d])
+                completed, checkin = self.other_counts(d, shift) if include_other else (0, 0)
+                # Count each other visit (both states) only when selected.
+                # Keep the planned aggregate unchanged and add at display time.
+                other_total += completed + checkin
+                # Match getOtherShiftMarks in the web report: R starts at 1,
+                # with independent completed and check-in-only visit counts.
+                if completed or checkin:
+                    planned_completed = status == 'completed'
+                    marked_shifts.add(shift)
+                    if planned_completed or completed > 0:
+                        completed_label = (f'{label}+R{completed}' if completed > 0 else label) if planned_completed else f'{label}(R{completed})'
+                        if planned_completed and by_call:
+                            completed_label += '\n(โทร)'
+                        marks.append(('completed', completed_label))
+                    if checkin > 0:
+                        marks.append(('checkin', f'{label}(R{checkin})'))
+                elif status is not None:
+                    marked_shifts.add(shift)
+                    if by_call:
+                        label += '\n(โทร)'
+                    marks.append((status, label))
+            show_other_shift = (mode in ('SPLIT_MONTH', 'FLEXIBLE_MONTHLY') and len(marked_shifts) == 2
+                                and any(st in ('completed', 'checkin') for st, _ in marks))
+            labels = [(st, '' if mode in FREE and st in ('missed', 'overdue')
+                       and not show_other_shift else label) for st, label in marks]
             cells.append((band, labels))
-        return cells, self.row.completed_total + checkins
+        planned_total = self.row.completed_total + checkins if include_planned else 0
+        return cells, planned_total + other_total
 
     def frequency_shifts(self, mode, lo, hi):
         found = set()
@@ -622,10 +725,11 @@ class _PreparedRow:
     main_height: float
     agreement_height: float
     liability_height: float
+    extra_height: float = 0.0
 
     @property
     def height(self):
-        return self.main_height + self.agreement_height + self.liability_height
+        return self.main_height + self.agreement_height + self.liability_height + self.extra_height
 
 
 class InspectionSummaryPdfService:
@@ -634,7 +738,7 @@ class InspectionSummaryPdfService:
     PAGE_WIDTH, PAGE_HEIGHT = PAGE_SIZE
     TABLE_WIDTH = PAGE_WIDTH - 2 * MARGIN
     # ลำดับ / รหัส / จุดรักษาการณ์ / ความถี่ / D / N / 31 วัน / รวม
-    LEFT_WIDTHS = tuple(v * mm for v in (7, 14, 43, 32, 8, 8))
+    LEFT_WIDTHS = tuple(v * mm for v in (7, 14, 40, 38, 8, 8))
     TOTAL_WIDTH = 9 * mm
     DAY_WIDTH = (TABLE_WIDTH - sum(LEFT_WIDTHS) - TOTAL_WIDTH) / 31
     COLUMN_WIDTHS = (*LEFT_WIDTHS, *((DAY_WIDTH,) * 31), TOTAL_WIDTH)
@@ -719,9 +823,9 @@ class InspectionSummaryPdfService:
         return sum(p.wrap(width, cls.PAGE_HEIGHT)[1] for p in paragraphs)
 
     @classmethod
-    def _prepare_row(cls, row, number, year, month, today):
+    def _prepare_row(cls, row, number, year, month, today, *, include_planned=True, include_other=False):
         logic = _RowLogic(row, year, month, today)
-        cells, total = logic.display_cells()
+        cells, total = logic.display_cells(include_planned=include_planned, include_other=include_other)
         w = [v - 2 * cls.PAD for v in cls.LEFT_WIDTHS]
         left = [[cls._paragraph(number, w[0])],
                 [cls._paragraph(row.contract_code or '-', w[1], bold=True), cls._paragraph('-', w[1], size=cls.FONT_SIZE_DETAIL)],
@@ -736,13 +840,20 @@ class InspectionSummaryPdfService:
         ah = max(3.3 * mm, cls._measure([agreement], note_width) + 2 * cls.PAD)
         lh = max(3.3 * mm, cls._measure([liability], note_width) + 2 * cls.PAD)
         left_height = max(cls._measure(p, width) for p, width in zip(left, w)) + 2 * cls.PAD
-        main = max(6.0 * mm, left_height - ah - lh)
-        # Two stacked shifts need enough room for D/N and (โทร) without
-        # changing the date column widths or the height of other rows.
-        if any(len(marks) == 2 and any('\n' in label for _, label in marks)
-               for _, marks in cells):
-            main = max(main, 9.0 * mm)
-        return _PreparedRow(left, cells, total, agreement, liability, main, ah, lh)
+        # Calendar height depends on status marks, not on the left-side text.
+        main = 6.0 * mm
+        # A date can now contain up to four stacked marks (D/N, completed
+        # and check-in-only). Keep the original minimum for one/two marks,
+        # increasing only the affected rows. All marks use equal heights.
+        for _, marks in cells:
+            count = len(marks)
+            if count >= 2 and any('\n' in label for _, label in marks):
+                main = max(main, count * 4.5 * mm)
+            elif count > 2:
+                main = max(main, count * 3.0 * mm)
+        # Preserve the full row height for long frequency/site descriptions.
+        extra = max(0.0, left_height - main - ah - lh)
+        return _PreparedRow(left, cells, total, agreement, liability, main, ah, lh, extra)
 
     @classmethod
     def _rect(cls, c, x, y, w, h, fill=None):
@@ -761,6 +872,10 @@ class InspectionSummaryPdfService:
 
     @classmethod
     def _draw_shift_label(cls, c, label, x, y, w, h, *, size, color):
+        first_line = label.split('\n', 1)[0]
+        text_width = pdfmetrics.stringWidth(first_line, cls.FONT_BOLD_NAME, size)
+        if text_width > w - 1.0:
+            size *= (w - 1.0) / text_width
         if '\n' not in label:
             cls._center(c, label, x, y, w, h, size=size, bold=True, color=color)
             return
@@ -869,12 +984,19 @@ class InspectionSummaryPdfService:
         y = main_y - row.agreement_height
         cls._rect(c, grid_start, y, note_w, row.agreement_height, colors.white)
         cls._draw_paragraphs(c, [row.agreement], grid_start, y, note_w, row.agreement_height)
-        cls._rect(c, grid_start, bottom, note_w, row.liability_height, colors.white)
-        cls._draw_paragraphs(c, [row.liability], grid_start, bottom, note_w, row.liability_height)
+        liability_y = y - row.liability_height
+        cls._rect(c, grid_start, liability_y, note_w, row.liability_height, colors.white)
+        cls._draw_paragraphs(c, [row.liability], grid_start, liability_y, note_w, row.liability_height)
+        # Fill excess space below the notes without stretching the calendar.
+        if row.extra_height > 0:
+            cls._rect(c, grid_start, bottom, note_w, row.extra_height, colors.white)
         return bottom
 
     @classmethod
-    def _draw_footer(cls, c, page, pages):
+    def _draw_footer(cls, c, page, pages, *, include_other=False):
+        if include_other:
+            cls._draw_combined_footer(c, page, pages)
+            return
         x = cls.MARGIN
         c.setFont(cls.FONT_BOLD_NAME, 6.2); c.setFillColor(cls.TEXT)
         c.drawString(x, 15.7 * mm, 'รหัสกะ: D = กลางวัน | N = กลางคืน')
@@ -909,6 +1031,71 @@ class InspectionSummaryPdfService:
         c.drawRightString(cls.PAGE_WIDTH - cls.MARGIN, 4.5 * mm, f'{page}/{pages}')
 
     @classmethod
+    def _combined_legend_lines(cls):
+        # Flow all entries together, including R immediately after gray D/N.
+        # Only wrap when the next entire entry does not fit in the page width.
+        entries = [
+            ('completed', ('D', 'N'), 'เขียวเข้ม = ตรวจเรียบร้อย เข้างาน-ออกงาน'),
+            ('completed', ('D\n(โทร)', 'N\n(โทร)'), 'เขียวเข้ม = ตรวจแล้ว (โทร)'),
+            ('checkin', ('D', 'N'), 'เขียวอ่อน = เข้างาน แล้ว ยังไม่ ออกงาน (ผู้บังคับบัญชาตรวจสอบเหตุผลที่ไม่ลงเวลา)'),
+            ('missed', ('D', 'N'), 'แดงอ่อน = รอบแรกที่ขาด ยังไม่ตรวจตามแผน'),
+            ('overdue', ('D', 'N'), 'แดงเข้ม = ขาดตรวจต่อเนื่อง เลยกำหนดตามรอบ'),
+            ('scheduled', ('D', 'N'), 'เทา = มีแผน แต่ยังไม่ถึงวันตรวจ'),
+            ('completed', ('D+R1', 'N+R1'), 'ตรวจตามแผนสำเร็จและงานติดตาม / มอบหมายตรวจครบ 1 ครั้ง'),
+            ('completed', ('D(R1)', 'N(R1)'), 'งานติดตาม / มอบหมาย ตรวจเข้า-ออกครบ 1 ครั้ง โดยไม่มีผลตรวจตามแผนสำเร็จที่แสดง'),
+            ('checkin', ('D(R1)', 'N(R1)'), 'งานติดตาม / มอบหมาย เข้าตรวจแล้วแต่ยังไม่ออก 1 ครั้ง'),
+            (None, (), 'R = จำนวนครั้งที่ตรวจติดตาม / มอบหมาย (รวมคนเดิมตรวจซ้ำ เริ่มที่ R1) นับในคอลัมน์รวมตามตัวกรองที่เลือก'),
+        ]
+        lines, line, used = [], [], 0.0
+        for state, marks, label in entries:
+            is_call = any('\n' in mark for mark in marks)
+            box_w = (15 if is_call else max(8, max((pdfmetrics.stringWidth(mark, cls.FONT_BOLD_NAME, 5.5) + 3
+                                                    for mark in marks), default=0)))
+            box_h = 11.5 if is_call else 8
+            offset = len(marks) * (box_w + 1) + 2 if marks else 0
+            length = offset + pdfmetrics.stringWidth(label, cls.FONT_REGULAR_NAME, 5.8) + 8
+            if line and used + length > cls.TABLE_WIDTH:
+                lines.append(line)
+                line, used = [], 0.0
+            line.append((state, marks, label, box_w, box_h, offset, length))
+            used += length
+        if line:
+            lines.append(line)
+        return lines
+
+    @classmethod
+    def _footer_body_bottom(cls, include_other):
+        if not include_other:
+            return cls.BODY_BOTTOM
+        # Last text baseline at 4.5 mm; 13 pt row spacing accommodates call
+        # boxes. Reserve the same measured legend height on every page.
+        return max(cls.BODY_BOTTOM, 4.5 * mm + 13 * (len(cls._combined_legend_lines()) + 1) + 11)
+
+    @classmethod
+    def _draw_combined_footer(cls, c, page, pages):
+        lines = cls._combined_legend_lines()
+        bottom = 4.5 * mm
+        c.setFont(cls.FONT_BOLD_NAME, 6.2); c.setFillColor(cls.TEXT)
+        c.drawString(cls.MARGIN, bottom + 13 * (len(lines) + 1), 'รหัสกะ: D = กลางวัน | N = กลางคืน')
+        for idx, line in enumerate(lines):
+            y = bottom + 13 * (len(lines) - idx)
+            x = cls.MARGIN
+            for state, marks, label, box_w, box_h, offset, length in line:
+                if state is not None:
+                    bg, fg = PALETTE[state]
+                    for j, mark in enumerate(marks):
+                        xx = x + j * (box_w + 1)
+                        yy = y - (3.5 if '\n' in mark else 2)
+                        cls._rect(c, xx, yy, box_w, box_h, colors.HexColor(bg))
+                        cls._draw_shift_label(c, mark, xx, yy, box_w, box_h, size=5.5, color=colors.HexColor(fg))
+                c.setFont(cls.FONT_REGULAR_NAME, 5.8); c.setFillColor(cls.TEXT)
+                c.drawString(x + offset, y, label)
+                x += length
+        c.setFont(cls.FONT_REGULAR_NAME, 6); c.setFillColor(cls.TEXT)
+        c.drawString(cls.MARGIN, bottom, 'ไม่มีผลตรวจที่เลือกแสดงและไม่มีแผนที่เลือกแสดง = ช่องว่าง')
+        c.drawRightString(cls.PAGE_WIDTH - cls.MARGIN, bottom, f'{page}/{pages}')
+
+    @classmethod
     def _scope(cls, db, filters):
         options = InspectionSummaryService.get_filter_options(db=db)
         department = next((o.name for o in options.departments if o.id == filters.department_id), f'ภาค {filters.department_id}')
@@ -925,7 +1112,8 @@ class InspectionSummaryPdfService:
         total = None
         while True:
             cls._raise_if_cancelled(is_cancelled)
-            response = InspectionSummaryService.get_monthly_report(db=db, **filters.model_dump(), page=page, page_size=100)
+            response = InspectionSummaryService.get_monthly_report(
+                db=db, **filters.model_dump(exclude={'include_planned'}), page=page, page_size=100)
             if total is None:
                 total = response.total
             if response.total != total:
@@ -985,6 +1173,8 @@ class InspectionSummaryPdfService:
             check_cancelled(force=True)
             if include_images:
                 raise InspectionSummaryPdfBuildError('รายงาน MO-AO-F008 ไม่รองรับการแนบรูปภาพ')
+            if not filters.include_planned and not filters.include_other:
+                raise InspectionSummaryPdfBuildError('กรุณาเลือกประเภทรายงานอย่างน้อย 1 รายการ')
             rows = cls._fetch_rows(db, filters, cancelled_throttled)
             if not rows:
                 raise InspectionSummaryPdfNoDataError('ไม่พบข้อมูลรายงานตามเงื่อนไขที่เลือก')
@@ -997,12 +1187,13 @@ class InspectionSummaryPdfService:
             scope_p = cls._paragraph(scope, cls.TABLE_WIDTH, size=7)
             scope_h = scope_p.wrap(cls.TABLE_WIDTH, cls.PAGE_HEIGHT)[1]
             header_top = cls.PAGE_HEIGHT - 12 * mm - scope_h - 2 * mm
-            capacity = header_top - cls.HEADER_HEIGHT - cls.BODY_BOTTOM
+            capacity = header_top - cls.HEADER_HEIGHT - cls._footer_body_bottom(filters.include_other)
             pages = [[]]
             used = 0.0
             for number, row in enumerate(rows, 1):
                 check_cancelled()
-                prepared = cls._prepare_row(row, number, filters.year, filters.month, today)
+                prepared = cls._prepare_row(row, number, filters.year, filters.month, today,
+                                            include_planned=filters.include_planned, include_other=filters.include_other)
                 if prepared.height > capacity:
                     raise InspectionSummaryPdfBuildError(f'รายละเอียดหน่วยงานลำดับ {number} ยาวเกินพื้นที่กระดาษ A4')
                 if used + prepared.height > capacity:
@@ -1027,7 +1218,7 @@ class InspectionSummaryPdfService:
                     processed += 1
                     if processed < total:
                         report_progress(processed, total)
-                cls._draw_footer(c, pno, len(pages)); c.showPage()
+                cls._draw_footer(c, pno, len(pages), include_other=filters.include_other); c.showPage()
             check_cancelled(force=True)
             c.save()
             check_cancelled(force=True)

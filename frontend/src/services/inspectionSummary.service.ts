@@ -86,6 +86,13 @@ export type InspectionSummaryDay = {
   planned_night: number;
   completed_day: number;
   completed_night: number;
+  // จำนวนครั้งที่ตรวจติดตาม / มอบหมาย นับจาก time_record_id ไม่ซ้ำ
+  // รวมการตรวจซ้ำของพนักงานคนเดิม แยกตามผลัดและสถานะ
+  // R เริ่มที่ R1 โดยไม่ลบ 1 และไม่นับรวมในยอดตรวจตามแผน
+  other_day_completed: number;
+  other_night_completed: number;
+  other_day_checkin: number;
+  other_night_checkin: number;
 };
 
 // ============================================================
@@ -147,6 +154,7 @@ export type InspectionSummaryParams = {
   contract_code?: string;
   page?: number;
   page_size?: number;
+  include_other?: boolean;
 };
 
 // ============================================================
@@ -162,6 +170,8 @@ export type InspectionSummaryExportJobStatus =
   | "expired";
 
 export type InspectionSummaryExportFilters = {
+  include_planned?: boolean;
+  include_other?: boolean;
   month: number;
   year: number; // ค.ศ.
   department_id: number;
@@ -313,6 +323,7 @@ export const inspectionSummaryService = {
       contract_code: params.contract_code?.trim() || undefined,
       page: params.page,
       page_size: params.page_size,
+      include_other: params.include_other ?? false,
     };
 
     return api.get<InspectionSummaryResponse>(
@@ -325,6 +336,8 @@ export const inspectionSummaryService = {
   createExport(payload: InspectionSummaryExportCreate) {
     return exportRequest<InspectionSummaryExportResponse>(EXPORTS_PATH, "POST", {
       filters: {
+        include_planned: payload.filters.include_planned ?? true,
+        include_other: payload.filters.include_other ?? false,
         month: payload.filters.month,
         year: payload.filters.year,
         department_id: payload.filters.department_id,

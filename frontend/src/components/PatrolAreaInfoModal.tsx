@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapPin, X } from "lucide-react";
 
+import UnsavedChangesModal from "./RecordReport/UnsavedChangesModal";
 import styles from "./PatrolAreaInfoModal.module.css";
 
 export type PatrolAreaInfoUpdateContext = {
@@ -27,6 +28,9 @@ export type PatrolAreaInfoModalLocation = {
    * รายละเอียดเพิ่มเติมจาก site_location.location_detail
    */
   locationDetail?: string | null;
+  supervisor?: string | null;
+  telephone?: string | null;
+  liabilityAmount?: string | null;
 
   /**
    * เก็บไว้รองรับข้อมูลเดิมจากหน้า PatrolAreaInfo
@@ -55,6 +59,19 @@ export type PatrolAreaInfoUpdatePayload = PatrolAreaInfoUpdateContext & {
   radiusMeter: PatrolAreaInfoRadiusMeter;
 };
 
+type PatrolAreaInfoDetailsFields = {
+  locationDetail: string;
+  supervisor: string;
+  telephone: string;
+  liabilityAmount: string;
+};
+
+export type PatrolAreaInfoDetailsUpdatePayload =
+  PatrolAreaInfoUpdateContext & PatrolAreaInfoDetailsFields;
+
+export type PatrolAreaInfoUpdateDetailsPayload =
+  PatrolAreaInfoDetailsUpdatePayload;
+
 type PatrolAreaInfoModalProps = {
   open: boolean;
   location: PatrolAreaInfoModalLocation | null;
@@ -73,6 +90,9 @@ type PatrolAreaInfoModalProps = {
    * throw Error กลับมาเมื่อบันทึกไม่สำเร็จ
    */
   onUpdate?: (payload: PatrolAreaInfoUpdatePayload) => Promise<void>;
+
+  /** Parent calls /update-details using the existing employee login. */
+  onUpdateDetails?: (payload: PatrolAreaInfoDetailsUpdatePayload) => Promise<void>;
 
   onClose: () => void;
 };
@@ -311,6 +331,7 @@ export default function PatrolAreaInfoModal({
   updateSetting = null,
   permissionLoading = false,
   onUpdate,
+  onUpdateDetails,
   onClose,
 }: PatrolAreaInfoModalProps) {
   const latitude = useMemo(
@@ -345,6 +366,10 @@ export default function PatrolAreaInfoModal({
   const locationDetail =
     location?.locationDetail?.trim() || "-";
 
+  const supervisor = location?.supervisor?.trim() || "-";
+  const telephone = location?.telephone?.trim() || "-";
+  const liabilityAmount = location?.liabilityAmount?.trim() || "-";
+
   const context = useMemo(
     () => getUpdateContext(location),
     [location],
@@ -365,6 +390,33 @@ export default function PatrolAreaInfoModal({
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateError, setUpdateError] =
     useState<string | null>(null);
+
+  const [isEditingDetails, setIsEditingDetails] = useState(false);
+  const [isSavingDetails, setIsSavingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [detailsDraft, setDetailsDraft] = useState<PatrolAreaInfoDetailsFields>({
+    locationDetail: "",
+    supervisor: "",
+    telephone: "",
+    liabilityAmount: "",
+  });
+  const [initialDetailsDraft, setInitialDetailsDraft] =
+    useState<PatrolAreaInfoDetailsFields | null>(null);
+  const [pendingDetailsAction, setPendingDetailsAction] =
+    useState<"cancel-edit" | "close-modal" | null>(null);
+  const [closeAfterConfirmation, setCloseAfterConfirmation] =
+    useState<string | null>(null);
+  const isDetailsDirty = isEditingDetails && initialDetailsDraft !== null && (
+    detailsDraft.locationDetail.trim() !== initialDetailsDraft.locationDetail.trim() ||
+    detailsDraft.supervisor.trim() !== initialDetailsDraft.supervisor.trim() ||
+    detailsDraft.telephone.trim() !== initialDetailsDraft.telephone.trim() ||
+    detailsDraft.liabilityAmount.trim() !== initialDetailsDraft.liabilityAmount.trim()
+  );
+  const modalContentRef = useRef<HTMLDivElement>(null);
+  const detailsOperationRef = useRef(0);
+  const detailsBusyRef = useRef(false);
+
+  const canEditDetails = Boolean(location && context && !loading && !errorMessage);
 
   const operationRef = useRef(0);
   const busyRef = useRef(false);
@@ -427,31 +479,161 @@ export default function PatrolAreaInfoModal({
   ]);
 
   useEffect(() => {
-    if (!open) {
+    detailsOperationRef.current += 1;
+    detailsBusyRef.current = false;
+    setIsEditingDetails(false);
+    setInitialDetailsDraft(null);
+    setPendingDetailsAction(null);
+    setCloseAfterConfirmation(null);
+    setIsSavingDetails(false);
+    setDetailsError(null);
+
+    return () => {
+      detailsOperationRef.current += 1;
+    };
+  }, [open, contextKey]);
+
+  const handleRequestClose = useCallback(() => {
+    if (!open || busyRef.current || detailsBusyRef.current || pendingDetailsAction) return;
+    if (isDetailsDirty) {
+      setPendingDetailsAction("close-modal");
+      return;
+    }
+    onClose();
+  }, [open, isDetailsDirty, pendingDetailsAction, onClose]);
+
+  const handleStayDetails = useCallback(() => {
+    if (detailsBusyRef.current) return;
+    setPendingDetailsAction(null);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = originalOverflow;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      // เมื่อมี Modal ยืนยันซ้อน ให้ Modal นั้นจัดการ Escape เอง
+      if (event.key !== "Escape" || pendingDetailsAction) return;
+      handleRequestClose();
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [open, pendingDetailsAction, handleRequestClose]);
+
+  useEffect(() => {
+    const modalContent = modalContentRef.current;
+    if (!open || !pendingDetailsAction || !modalContent) return;
+    modalContent.setAttribute("inert", "");
+    return () => modalContent.removeAttribute("inert");
+  }, [open, pendingDetailsAction]);
+
+  useEffect(() => {
+    // ปิดหน้าต่างหลักหลัง Modal ยืนยันถูกถอดออกและคืนค่า overflow แล้ว
+    if (closeAfterConfirmation === null) return;
+    setCloseAfterConfirmation(null);
+    if (open && closeAfterConfirmation === contextKey) onClose();
+  }, [open, contextKey, closeAfterConfirmation, onClose]);
+
+  function handleStartEditDetails() {
+    if (!canEditDetails || !onUpdateDetails || busyRef.current || detailsBusyRef.current) {
       return;
     }
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busyRef.current) {
-        onClose();
+    const draft: PatrolAreaInfoDetailsFields = {
+      locationDetail: location?.locationDetail ?? "",
+      supervisor: location?.supervisor ?? "",
+      telephone: location?.telephone ?? "",
+      liabilityAmount: location?.liabilityAmount ?? "",
+    };
+    setInitialDetailsDraft({ ...draft });
+    setDetailsDraft(draft);
+    setPendingDetailsAction(null);
+    setDetailsError(null);
+    setIsEditingDetails(true);
+  }
+
+  function finishDetailsEdit() {
+    setInitialDetailsDraft(null);
+    setPendingDetailsAction(null);
+    setDetailsError(null);
+    setIsEditingDetails(false);
+  }
+
+  function handleCancelEditDetails() {
+    if (busyRef.current || detailsBusyRef.current || pendingDetailsAction) return;
+    if (isDetailsDirty) {
+      setPendingDetailsAction("cancel-edit");
+      return;
+    }
+    finishDetailsEdit();
+  }
+
+  function handleDiscardDetails() {
+    if (busyRef.current || detailsBusyRef.current || !pendingDetailsAction) return;
+    const shouldClose = pendingDetailsAction === "close-modal";
+    finishDetailsEdit();
+    if (shouldClose) setCloseAfterConfirmation(contextKey);
+  }
+
+  function handleChangeDetails(field: keyof PatrolAreaInfoDetailsFields, value: string) {
+    setDetailsDraft((previous) => ({ ...previous, [field]: value }));
+    setDetailsError(null);
+  }
+
+  async function handleSaveDetails() {
+    if (!open || !isEditingDetails || !canEditDetails || !context ||
+        !onUpdateDetails || busyRef.current || detailsBusyRef.current) {
+      return;
+    }
+
+    const operation = ++detailsOperationRef.current;
+    detailsBusyRef.current = true;
+    setIsSavingDetails(true);
+    setDetailsError(null);
+
+    try {
+      await onUpdateDetails({
+        ...context,
+        locationDetail: detailsDraft.locationDetail.trim(),
+        supervisor: detailsDraft.supervisor.trim(),
+        telephone: detailsDraft.telephone.trim(),
+        liabilityAmount: detailsDraft.liabilityAmount.trim(),
+      });
+
+      if (detailsOperationRef.current === operation) {
+        const shouldClose = pendingDetailsAction === "close-modal";
+        finishDetailsEdit();
+        if (shouldClose) setCloseAfterConfirmation(contextKey);
       }
-    };
-
-    const originalOverflow = document.body.style.overflow;
-
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => {
-      document.body.style.overflow = originalOverflow;
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, onClose]);
+    } catch (error) {
+      if (detailsOperationRef.current === operation) {
+        // กลับไปแสดงข้อผิดพลาดในฟอร์ม โดยไม่ล้างข้อมูลที่แก้ไข
+        setPendingDetailsAction(null);
+        setDetailsError(error instanceof Error
+          ? error.message
+          : "ไม่สามารถบันทึกข้อมูลหน่วยงานได้ กรุณาลองใหม่");
+      }
+    } finally {
+      if (detailsOperationRef.current === operation) {
+        detailsBusyRef.current = false;
+        setIsSavingDetails(false);
+      }
+    }
+  }
 
   async function handleUpdate() {
     if (
       !open ||
       busyRef.current ||
+      detailsBusyRef.current ||
+      isEditingDetails ||
       !onUpdate ||
       !context ||
       !showEditMode
@@ -558,25 +740,16 @@ export default function PatrolAreaInfoModal({
       aria-modal="true"
       aria-label="ข้อมูลพิกัดหน่วยงาน"
       onMouseDown={(event) => {
-        if (
-          event.target === event.currentTarget &&
-          !busyRef.current
-        ) {
-          onClose();
-        }
+        if (event.target === event.currentTarget) handleRequestClose();
       }}
     >
-      <div className={styles.modal}>
+      <div className={styles.modal} ref={modalContentRef} aria-hidden={pendingDetailsAction ? true : undefined}>
         <button
           type="button"
           className={styles.closeIconButton}
           aria-label="ปิด"
-          disabled={isUpdating}
-          onClick={() => {
-            if (!busyRef.current) {
-              onClose();
-            }
-          }}
+          disabled={isUpdating || isSavingDetails}
+          onClick={handleRequestClose}
         >
           <X size={22} strokeWidth={3} />
         </button>
@@ -614,40 +787,128 @@ export default function PatrolAreaInfoModal({
             <p className={styles.errorText}>
               {errorMessage}
             </p>
-          ) : hasValidCoordinate ? (
+          ) : location ? (
             <>
-              <p className={styles.infoText}>
-                <span className={styles.infoLabel}>
-                  พิกัด:
-                </span>{" "}
-                {formatNumber(latitude)},{" "}
-                {formatNumber(longitude)}
-              </p>
+              {hasValidCoordinate ? (
+                <p className={styles.infoText}>
+                  <span className={styles.infoLabel}>พิกัด:</span>{" "}
+                  {formatNumber(latitude)}, {formatNumber(longitude)}
+                </p>
+              ) : (
+                <p className={styles.errorText}>ไม่พบพิกัดของหน่วยงานนี้</p>
+              )}
 
               <p className={styles.infoText}>
-                <span className={styles.infoLabel}>
-                  รัศมีที่อนุญาต:
-                </span>{" "}
-                {totalRadiusMeter > 0
-                  ? `${totalRadiusMeter} เมตร`
-                  : "-"}
+                <span className={styles.infoLabel}>รัศมีที่อนุญาต:</span>{" "}
+                {totalRadiusMeter > 0 ? `${totalRadiusMeter} เมตร` : "-"}
               </p>
 
-              <p className={styles.infoText}>
-                <span className={styles.infoLabel}>
-                  หมายเหตุ:
-                </span>{" "}
-                {locationDetail}
-              </p>
+              {isEditingDetails ? (
+                <div className={styles.detailsForm} aria-busy={isSavingDetails}>
+                  <label className={styles.detailsField}>
+                    <span className={styles.infoLabel}>ข้อตกลงพิเศษ:</span>
+                    <textarea
+                      className={styles.detailsTextarea}
+                      rows={3}
+                      value={detailsDraft.locationDetail}
+                      disabled={isSavingDetails}
+                      onChange={(event) => handleChangeDetails("locationDetail", event.target.value)}
+                    />
+                  </label>
+                  <label className={styles.detailsField}>
+                    <span className={styles.infoLabel}>ผู้ควบคุม:</span>
+                    <input
+                      className={styles.detailsInput}
+                      type="text"
+                      value={detailsDraft.supervisor}
+                      disabled={isSavingDetails}
+                      onChange={(event) => handleChangeDetails("supervisor", event.target.value)}
+                    />
+                  </label>
+                  <label className={styles.detailsField}>
+                    <span className={styles.infoLabel}>เบอร์โทร:</span>
+                    <input
+                      className={styles.detailsInput}
+                      type="tel"
+                      value={detailsDraft.telephone}
+                      disabled={isSavingDetails}
+                      onChange={(event) => handleChangeDetails("telephone", event.target.value)}
+                    />
+                  </label>
+                  <label className={styles.detailsField}>
+                    <span className={styles.infoLabel}>วงเงินรับผิดชอบ:</span>
+                    <textarea
+                      className={styles.detailsTextarea}
+                      rows={2}
+                      value={detailsDraft.liabilityAmount}
+                      disabled={isSavingDetails}
+                      onChange={(event) => handleChangeDetails("liabilityAmount", event.target.value)}
+                    />
+                  </label>
+                </div>
+              ) : (
+                <>
+                  <p className={styles.infoText}>
+                    <span className={styles.infoLabel}>ข้อตกลงพิเศษ:</span>{" "}
+                    {locationDetail}
+                  </p>
+                  <p className={styles.infoText}>
+                    <span className={styles.infoLabel}>ผู้ควบคุม:</span>{" "}
+                    {supervisor}
+                  </p>
+                  <p className={styles.infoText}>
+                    <span className={styles.infoLabel}>เบอร์โทร:</span>{" "}
+                    {telephone}
+                  </p>
+                  <p className={styles.infoText}>
+                    <span className={styles.infoLabel}>วงเงินรับผิดชอบ:</span>{" "}
+                    {liabilityAmount}
+                  </p>
+                </>
+              )}
             </>
           ) : (
-            <p className={styles.errorText}>
-              ไม่พบพิกัดของหน่วยงานนี้
-            </p>
+            <p className={styles.errorText}>ไม่พบข้อมูลหน่วยงาน</p>
           )}
         </div>
 
-        {showEditMode && (
+        {location && !loading && !errorMessage && (
+          isEditingDetails ? (
+            <div className={styles.detailsActions}>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                disabled={isSavingDetails}
+                onClick={handleCancelEditDetails}
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                className={styles.primaryButton}
+                disabled={isSavingDetails || !canEditDetails || !onUpdateDetails}
+                onClick={handleSaveDetails}
+              >
+                {isSavingDetails ? "กำลังบันทึก..." : "บันทึก"}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className={`${styles.secondaryButton} ${styles.detailsEditButton ?? ""}`}
+              disabled={!canEditDetails || !onUpdateDetails || isUpdating}
+              onClick={handleStartEditDetails}
+            >
+              แก้ไขข้อมูล
+            </button>
+          )
+        )}
+
+        {detailsError && (
+          <p className={styles.updateError} role="alert">{detailsError}</p>
+        )}
+
+        {showEditMode && !isEditingDetails && (
           <div
             className={styles.updateControls}
             aria-busy={isUpdating}
@@ -660,7 +921,7 @@ export default function PatrolAreaInfoModal({
               <select
                 className={styles.radiusSelect}
                 value={selectedRadius}
-                disabled={isUpdating || !onUpdate}
+                disabled={isUpdating || isEditingDetails || isSavingDetails || !onUpdate}
                 onChange={(event) => {
                   const value = Number(event.target.value);
 
@@ -681,7 +942,7 @@ export default function PatrolAreaInfoModal({
             <button
               type="button"
               className={styles.updateButton}
-              disabled={isUpdating || !onUpdate}
+              disabled={isUpdating || isEditingDetails || isSavingDetails || !onUpdate}
               onClick={handleUpdate}
             >
               <MapPin
@@ -712,66 +973,80 @@ export default function PatrolAreaInfoModal({
           </p>
         )}
 
-        <div className={styles.mapBox}>
-          {hasValidCoordinate &&
-          !loading &&
-          !errorMessage ? (
-            <iframe
-              title={`แผนที่ ${unitName}`}
-              className={styles.mapFrame}
-              src={mapEmbedUrl}
-              loading="lazy"
-              referrerPolicy="no-referrer-when-downgrade"
-            />
-          ) : (
-            <div className={styles.mapPlaceholder}>
-              {loading
-                ? "กำลังโหลดแผนที่..."
-                : "ไม่สามารถแสดงแผนที่ได้"}
+        {!isEditingDetails && (
+          <>
+            <div className={styles.mapBox}>
+              {hasValidCoordinate &&
+              !loading &&
+              !errorMessage ? (
+                <iframe
+                  title={`แผนที่ ${unitName}`}
+                  className={styles.mapFrame}
+                  src={mapEmbedUrl}
+                  loading="lazy"
+                  referrerPolicy="no-referrer-when-downgrade"
+                />
+              ) : (
+                <div className={styles.mapPlaceholder}>
+                  {loading
+                    ? "กำลังโหลดแผนที่..."
+                    : "ไม่สามารถแสดงแผนที่ได้"}
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <a
-          className={`${styles.primaryButton} ${
-            !hasValidCoordinate || loading || errorMessage
-              ? styles.disabledLink
-              : ""
-          }`}
-          href={googleMapsUrl}
-          target="_blank"
-          rel="noreferrer"
-          aria-disabled={
-            !hasValidCoordinate ||
-            loading ||
-            !!errorMessage
-          }
-          onClick={(event) => {
-            if (
-              !hasValidCoordinate ||
-              loading ||
-              errorMessage
-            ) {
-              event.preventDefault();
-            }
-          }}
-        >
-          เปิดใน Google Maps
-        </a>
+            <a
+              className={`${styles.primaryButton} ${
+                !hasValidCoordinate || loading || errorMessage
+                  ? styles.disabledLink
+                  : ""
+              }`}
+              href={googleMapsUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-disabled={
+                !hasValidCoordinate ||
+                loading ||
+                !!errorMessage
+              }
+              onClick={(event) => {
+                if (
+                  !hasValidCoordinate ||
+                  loading ||
+                  errorMessage
+                ) {
+                  event.preventDefault();
+                }
+              }}
+            >
+              เปิดใน Google Maps
+            </a>
+          </>
+        )}
 
-        <button
-          type="button"
-          className={styles.secondaryButton}
-          disabled={isUpdating}
-          onClick={() => {
-            if (!busyRef.current) {
-              onClose();
-            }
-          }}
-        >
-          ปิด
-        </button>
+        {!isEditingDetails && (
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            disabled={isUpdating || isSavingDetails}
+            onClick={handleRequestClose}
+          >
+            ปิด
+          </button>
+        )}
       </div>
+
+      {pendingDetailsAction && isEditingDetails && (
+        <UnsavedChangesModal
+          busy={isSavingDetails}
+          description="คุณได้แก้ไขข้อมูลหน่วยงาน แต่ยังไม่ได้บันทึกข้อมูล"
+          saveLabel="บันทึกข้อมูล"
+          saveDisabled={!canEditDetails || !onUpdateDetails || isUpdating}
+          onSave={handleSaveDetails}
+          onDiscard={handleDiscardDetails}
+          onStay={handleStayDetails}
+        />
+      )}
     </div>
   );
 }

@@ -10,6 +10,7 @@ import { CircleAlert } from "lucide-react";
 import BackButton from "@/components/BackButton";
 import SuccessModal from "@/components/SuccessModal";
 import PatrolAreaInfoModal, {
+  type PatrolAreaInfoDetailsUpdatePayload,
   type PatrolAreaInfoModalLocation,
   type PatrolAreaInfoUpdateContext,
   type PatrolAreaInfoUpdatePayload,
@@ -77,6 +78,9 @@ type SiteLocation = {
   contract_code?: string | null;
   location_name?: string | null;
   location_detail?: string | null;
+  supervisor?: string | null;
+  telephone?: string | null;
+  liability_amount?: string | null;
   latitude?: string | number | null;
   longitude?: string | number | null;
   radius_meter?: string | number | null;
@@ -121,9 +125,24 @@ type PatrolAreaLocationUpdateResponse = {
 };
 
 
+type PatrolAreaDetailsUpdateResponse = {
+  location_id: number;
+  department_id: number;
+  division_id: number;
+  route_id: number;
+  location_detail: string | null;
+  supervisor: string | null;
+  telephone: string | null;
+  liability_amount: string | null;
+  updated_at: string;
+};
+
+
 const PATROL_AREA_SEARCH_ENDPOINT = "/patrol-areas/search";
 const PATROL_AREA_UPDATE_LOCATION_ENDPOINT =
   "/patrol-areas/update-location";
+const PATROL_AREA_UPDATE_DETAILS_ENDPOINT =
+  "/patrol-areas/update-details";
 const PAGE_LIMIT = 20;
 
 
@@ -544,6 +563,10 @@ export default function PatrolAreaInfo({
       locationDetail:
         location.location_detail ?? null,
 
+      supervisor: cleanText(location.supervisor) || null,
+      telephone: cleanText(location.telephone) || null,
+      liabilityAmount: cleanText(location.liability_amount) || null,
+
       latitude:
         location.latitude ?? null,
 
@@ -691,6 +714,95 @@ export default function PatrolAreaInfo({
           radius_meter: response.radius_meter,
           grace_meter: response.grace_meter,
           location_detail: response.location_detail,
+          updated_at: response.updated_at,
+        };
+      }),
+    );
+
+    handleCloseLocationModal();
+    setIsSuccessModalOpen(true);
+  }
+
+
+  async function handleUpdateDetails(
+    payload: PatrolAreaInfoDetailsUpdatePayload,
+  ) {
+    const normalizedEmployeeCode = empCode.trim();
+
+    if (!normalizedEmployeeCode) {
+      throw new Error(
+        "ไม่พบรหัสพนักงาน กรุณาเข้าสู่ระบบใหม่",
+      );
+    }
+
+    if (!selectedModalLocation) {
+      throw new Error(
+        "ไม่พบข้อมูลหน่วยงานที่กำลังแก้ไข",
+      );
+    }
+
+    const selectedContext = {
+      locationId: toPositiveInteger(selectedModalLocation.locationId),
+      departmentId: toPositiveInteger(selectedModalLocation.departmentId),
+      divisionId: toPositiveInteger(selectedModalLocation.divisionId),
+      routeId: toPositiveInteger(selectedModalLocation.routeId),
+    };
+
+    if (
+      selectedContext.locationId !== payload.locationId ||
+      selectedContext.departmentId !== payload.departmentId ||
+      selectedContext.divisionId !== payload.divisionId ||
+      selectedContext.routeId !== payload.routeId
+    ) {
+      throw new Error(
+        "ข้อมูลหน่วยงานเปลี่ยนแปลงแล้ว กรุณาปิดและเปิดข้อมูลหน่วยงานใหม่",
+      );
+    }
+
+    // แก้ไขเฉพาะรายละเอียดหน่วยงาน ไม่ใช้สิทธิ์แก้ไขพิกัดหรือ GPS
+    const response = await api.post<PatrolAreaDetailsUpdateResponse>(
+      PATROL_AREA_UPDATE_DETAILS_ENDPOINT,
+      {
+        employee_code: normalizedEmployeeCode,
+        location_id: payload.locationId,
+        department_id: payload.departmentId,
+        division_id: payload.divisionId,
+        route_id: payload.routeId,
+        location_detail: payload.locationDetail.trim() || null,
+        supervisor: payload.supervisor.trim() || null,
+        telephone: payload.telephone.trim() || null,
+        liability_amount: payload.liabilityAmount.trim() || null,
+      },
+    );
+
+    if (
+      response.location_id !== payload.locationId ||
+      response.department_id !== payload.departmentId ||
+      response.division_id !== payload.divisionId ||
+      response.route_id !== payload.routeId
+    ) {
+      throw new Error(
+        "ข้อมูลที่ Backend ส่งกลับไม่ตรงกับหน่วยงานที่เลือก",
+      );
+    }
+
+    // ข้อมูลอยู่ที่ site_location จึงอัปเดตทุกรายการที่มี location_id เดียวกัน
+    setSearchResults((currentResults) =>
+      currentResults.map((location) => {
+        const locationId = toPositiveInteger(
+          location.location_id ?? location.id,
+        );
+
+        if (locationId !== response.location_id) {
+          return location;
+        }
+
+        return {
+          ...location,
+          location_detail: response.location_detail,
+          supervisor: response.supervisor,
+          telephone: response.telephone,
+          liability_amount: response.liability_amount,
           updated_at: response.updated_at,
         };
       }),
@@ -1179,6 +1291,7 @@ export default function PatrolAreaInfo({
               modalPermissionLoading
             }
             onUpdate={handleUpdateLocation}
+            onUpdateDetails={handleUpdateDetails}
             onClose={handleCloseLocationModal}
           />
 

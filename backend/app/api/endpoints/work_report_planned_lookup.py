@@ -1,8 +1,8 @@
-
 """Read-only form-data endpoint for planned work reports (A -> B -> C).
 
 Mount this router under the existing /work-reports prefix.
-Only reads planned-report data. Creation and updating remain in their
+Reads planned and supplemental-report data through separate routes.
+Creation and updating remain in their
 existing endpoints/services.
 
 IMPORTANT: The endpoint must be protected by the application's existing
@@ -18,6 +18,7 @@ from pydantic import BaseModel, model_validator
 from sqlalchemy.orm import Session
 
 from app.core import get_db
+from app.core.security.request_actor import extract_actor_employee_code
 from app.services.work_report_planned_lookup import WorkReportPlannedLookupService
 
 
@@ -124,6 +125,75 @@ def get_planned_form_data(
         # must be visible in the backend logs during diagnosis.
         logger.exception(
             "[PlannedLookup] UNEXPECTED ERROR: time_record_id=%s shift=%s",
+            time_record_id,
+            guard_duty_shift,
+        )
+        raise
+
+
+# ============================================================
+# Supplemental inspection - read-only lookup for an unplanned report
+# Reuse the existing ESS request actor extraction, as in work_report.py.
+# Employee-code headers are not cryptographic authentication. A trusted
+# authentication layer is required before production exposure.
+# ============================================================
+
+@router.get(
+    "/supplemental/time-record/{time_record_id}/saved-shift",
+    response_model=PlannedSavedShiftResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Read the guard shift saved for this supplemental inspection",
+)
+def get_supplemental_saved_shift(
+    time_record_id: int = Path(..., gt=0),
+    db: Session = Depends(get_db),
+    caller_employee_code: str = Depends(extract_actor_employee_code),
+) -> PlannedSavedShiftResponse:
+    return PlannedSavedShiftResponse(
+        guard_duty_shift=WorkReportPlannedLookupService.get_supplemental_saved_guard_shift(
+            db=db,
+            time_record_id=time_record_id,
+            caller_employee_code=caller_employee_code,
+        )
+    )
+
+
+@router.get(
+    "/supplemental/form-data",
+    response_model=PlannedFormDataResponse,
+    response_model_exclude_none=False,
+    response_model_exclude_unset=True,
+    status_code=status.HTTP_200_OK,
+    summary="Load supplemental inspection form (current, previous, or empty)",
+)
+def get_supplemental_form_data(
+    time_record_id: int = Query(..., gt=0),
+    guard_duty_shift: Literal["day", "night"] = Query(...),
+    db: Session = Depends(get_db),
+    caller_employee_code: str = Depends(extract_actor_employee_code),
+) -> PlannedFormDataResponse:
+    """Read supplemental A/B/C without modifying report data."""
+    try:
+        result = WorkReportPlannedLookupService.get_supplemental_form_data(
+            db=db,
+            time_record_id=time_record_id,
+            guard_duty_shift=guard_duty_shift,
+            caller_employee_code=caller_employee_code,
+        )
+        return PlannedFormDataResponse.model_validate(result)
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            logger.exception(
+                "[SupplementalLookup] HTTP %s: time_record_id=%s shift=%s detail=%s",
+                exc.status_code,
+                time_record_id,
+                guard_duty_shift,
+                exc.detail,
+            )
+        raise
+    except Exception:
+        logger.exception(
+            "[SupplementalLookup] UNEXPECTED ERROR: time_record_id=%s shift=%s",
             time_record_id,
             guard_duty_shift,
         )

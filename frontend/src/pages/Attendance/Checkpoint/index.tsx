@@ -20,6 +20,7 @@ import CheckpointTakeoverConfirmModal from "@/components/CheckpointTakeoverConfi
 import CheckpointAreaConfirmModal from "@/components/CheckpointAreaConfirmModal";
 import CheckpointMapModal, {
   type CheckpointMapLocation,
+  type CheckpointMapDetailsUpdatePayload,
   type CheckpointMapUpdateContext,
   type CheckpointMapUpdatePayload,
   type CheckpointMapUpdateSetting,
@@ -921,6 +922,18 @@ type CheckpointMapUpdateResponse = CheckpointMapScopeResponse & {
   supervisor?: string | null;
   telephone?: string | null;
   liability_amount?: string | null;
+};
+
+type CheckpointMapDetailsUpdateResponse = {
+  location_id: number;
+  department_id: number;
+  division_id: number;
+  route_id: number;
+  location_detail: string | null;
+  supervisor: string | null;
+  telephone: string | null;
+  liability_amount: string | null;
+  updated_at: string;
 };
 
 function toMapScopeId(value: unknown): number | null {
@@ -1963,6 +1976,99 @@ export default function Checkpoint({
         error,
       });
 
+      throw error;
+    } finally {
+      if (mapSaveRequestIdRef.current === requestId) {
+        mapSaveRequestIdRef.current = null;
+      }
+    }
+  };
+
+  // แก้ไขข้อมูลหน่วยงานเท่านั้น ไม่อ้างอิง Setting พิกัดหรืออ่าน GPS
+  const handleUpdateCheckpointMapDetails = async (
+    payload: CheckpointMapDetailsUpdatePayload,
+  ): Promise<void> => {
+    const context = mapLocation?.updateContext;
+    const employeeCode = empCode.trim();
+    const requestId = mapRequestIdRef.current;
+
+    if (
+      !isMapModalOpen || mapLoading || mapErrorMessage ||
+      mapAssignmentId === null || !context || !employeeCode
+    ) {
+      throw new Error("ยังไม่พร้อมบันทึกข้อมูล กรุณาปิดและเปิดแผนที่ใหม่");
+    }
+
+    if (
+      payload.locationId !== context.locationId ||
+      payload.departmentId !== context.departmentId ||
+      payload.divisionId !== context.divisionId ||
+      payload.routeId !== context.routeId
+    ) {
+      throw new Error("หน่วยงานที่เลือกเปลี่ยนแล้ว กรุณาเปิดแผนที่ใหม่");
+    }
+
+    if (mapSaveRequestIdRef.current !== null) {
+      throw new Error("ระบบกำลังบันทึกข้อมูล กรุณารอสักครู่");
+    }
+
+    // ใช้ lock ร่วมกับการบันทึกพิกัดเพื่อป้องกันการบันทึกพร้อมกัน
+    mapSaveRequestIdRef.current = requestId;
+
+    try {
+      const data = await api.post<CheckpointMapDetailsUpdateResponse>(
+        "/patrol-areas/update-details",
+        {
+          employee_code: employeeCode,
+          location_id: context.locationId,
+          department_id: context.departmentId,
+          division_id: context.divisionId,
+          route_id: context.routeId,
+          location_detail: payload.locationDetail,
+          supervisor: payload.supervisor,
+          telephone: payload.telephone,
+          liability_amount: payload.liabilityAmount,
+        },
+      );
+
+      if (requestId !== mapRequestIdRef.current) return;
+
+      if (
+        !data ||
+        toMapScopeId(data.location_id) !== context.locationId ||
+        toMapScopeId(data.department_id) !== context.departmentId ||
+        toMapScopeId(data.division_id) !== context.divisionId ||
+        toMapScopeId(data.route_id) !== context.routeId ||
+        ![data.location_detail, data.supervisor, data.telephone, data.liability_amount]
+          .every((value) => value === null || typeof value === "string")
+      ) {
+        throw new Error("ข้อมูลที่ตอบกลับไม่ตรงกับหน่วยงาน กรุณาปิดและเปิดแผนที่ใหม่");
+      }
+
+      // ใช้ผลจาก Backend และคงพิกัด รัศมี รวมถึง Setting เดิมทั้งหมด
+      setMapLocation((current) => {
+        if (!current || requestId !== mapRequestIdRef.current) return current;
+        const currentContext = current.updateContext;
+        if (
+          !currentContext ||
+          currentContext.locationId !== context.locationId ||
+          currentContext.departmentId !== context.departmentId ||
+          currentContext.divisionId !== context.divisionId ||
+          currentContext.routeId !== context.routeId
+        ) return current;
+
+        return {
+          ...current,
+          locationDetail: data.location_detail,
+          supervisor: data.supervisor,
+          telephone: data.telephone,
+          liabilityAmount: data.liability_amount,
+          liability_amount: data.liability_amount,
+        };
+      });
+      // คง Modal ไว้ให้เห็นข้อมูลล่าสุด; Modal ปิดเฉพาะฟอร์มเมื่อบันทึกสำเร็จ
+    } catch (error) {
+      logDevError("[Checkpoint] MAP DETAILS UPDATE ERROR", error);
       throw error;
     } finally {
       if (mapSaveRequestIdRef.current === requestId) {
@@ -3394,6 +3500,8 @@ export default function Checkpoint({
         updateSetting={mapUpdateSetting}
         permissionLoading={mapPermissionLoading}
         onUpdate={handleUpdateCheckpointMapLocation}
+        canEditDetails={Boolean(empCode.trim())}
+        onUpdateDetails={handleUpdateCheckpointMapDetails}
         onClose={closeCheckpointMapModal}
       />
     </>

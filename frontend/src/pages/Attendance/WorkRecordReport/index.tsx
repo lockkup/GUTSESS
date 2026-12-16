@@ -42,6 +42,8 @@ type Props = {
    * ใช้เชื่อม WorkRecordReport กับ work_report
    */
   timeRecordId?: number | null;
+  /** Existing report selected from PatrolReport. Never create a header in this mode. */
+  existingWorkReportId?: number | null;
 
   /**
    * true เฉพาะกรณีเข้าหน้านี้จากปุ่ม "กดลงเวลาออก"
@@ -50,6 +52,7 @@ type Props = {
   isCheckoutFlow?: boolean;
 
   onBack: () => void;
+  onOpenSupplementalInspection?: () => void;
   onSaveAndCheckout?: () => void;
 
   /**
@@ -62,6 +65,7 @@ type Props = {
 type WorkItem = {
   id: string;
   workReportItemId: number | null;
+  sequenceNo?: number;
   workItemTypeId: number;
   workItemCode: string;
   workItemOther: string;
@@ -413,8 +417,10 @@ export default function WorkRecordReport({
   routeLabel = null,
   employeePosition = null,
   timeRecordId = null,
+  existingWorkReportId = null,
   isCheckoutFlow = false,
   onBack,
+  onOpenSupplementalInspection,
   onSaveAndCheckout,
   onSaved,
 }: Props) {
@@ -513,6 +519,8 @@ export default function WorkRecordReport({
   const [isLoadingReport, setIsLoadingReport] = useState(false);
   const [workReportId, setWorkReportId] = useState<number | null>(null);
   const [documentNo, setDocumentNo] = useState<string | null>(null);
+  const [hasStructuredSupplemental, setHasStructuredSupplemental] = useState(false);
+  const [reportLoadFailed, setReportLoadFailed] = useState(false);
   const [lastSavedEmployeeCode, setLastSavedEmployeeCode] = useState<
     string | null
   >(null);
@@ -534,6 +542,7 @@ export default function WorkRecordReport({
     null,
   );
   const [unsavedPromptOpen, setUnsavedPromptOpen] = useState(false);
+  const [leaveDestination, setLeaveDestination] = useState<"back" | "supplemental">("back");
   const [saveSuccessModalOpen, setSaveSuccessModalOpen] = useState(false);
   const [backAfterSaveSuccess, setBackAfterSaveSuccess] = useState(false);
 
@@ -632,6 +641,7 @@ export default function WorkRecordReport({
 
       setWorkReportId(null);
       setDocumentNo(null);
+      setHasStructuredSupplemental(false);
       setLastSavedEmployeeCode(null);
       setLastSavedDateTimeText(null);
       setNormalPlanChecked(false);
@@ -654,18 +664,31 @@ export default function WorkRecordReport({
 
     async function loadExistingReport() {
       setIsLoadingReport(true);
+      setReportLoadFailed(false);
       setError("");
 
       try {
-        const report =
-          await workReportService.getWorkReportByTimeRecordId(
-            currentTimeRecordId,
-          );
+        const report = existingWorkReportId === null
+          ? await workReportService.getWorkReportByTimeRecordId(currentTimeRecordId)
+          : await workReportService.getSupplementalReportByTimeRecordId(currentTimeRecordId, empCode);
+
+        if (existingWorkReportId !== null && (
+          report.work_report_id !== existingWorkReportId ||
+          report.time_record_id !== currentTimeRecordId ||
+          report.report_status !== "active" || !report.is_active || report.mark_flag ||
+          (report as { report_type?: string }).report_type !== "unplanned" || !getDocumentNo(report)
+        )) {
+          throw new Error("รายงานเดิมไม่ตรงกับรายการที่เลือก หรือไม่พร้อมแก้ไข");
+        }
 
         if (!active) return;
 
         setWorkReportId(report.work_report_id);
         setDocumentNo(getDocumentNo(report));
+        // A saved structured inspection has an assigned guard shift. Legacy
+        // activity-only rows without a shift remain editable as before.
+        const savedShiftId = (report as { guard_shift_id?: number | null }).guard_shift_id;
+        setHasStructuredSupplemental(savedShiftId != null);
 
         const normalPlanPurpose = purposeOptions.find(
           (item) => item.purpose_code === "normal_plan",
@@ -807,6 +830,7 @@ export default function WorkRecordReport({
               return {
                 id: `db-${savedItem.work_report_item_id}`,
                 workReportItemId: savedItem.work_report_item_id,
+                sequenceNo: savedItem.sequence_no,
                 workItemTypeId: savedItem.work_item_type_id,
                 workItemCode: itemType?.work_item_code ?? "",
                 workItemOther: other,
@@ -908,12 +932,13 @@ export default function WorkRecordReport({
       } catch (loadError) {
         if (!active) return;
 
-        if (isWorkReportNotFoundError(loadError)) {
+        if (existingWorkReportId === null && isWorkReportNotFoundError(loadError)) {
           resetReportForm();
           return;
         }
 
         console.error("Load work report error:", loadError);
+        setReportLoadFailed(true);
 
         resetReportForm();
         setError(
@@ -938,6 +963,8 @@ export default function WorkRecordReport({
     masterDataLoading,
     purposeOptions,
     timeRecordId,
+    existingWorkReportId,
+    empCode,
     workItemTypeOptions,
   ]);
 
@@ -1007,7 +1034,16 @@ export default function WorkRecordReport({
     setSignatureModalOpen(false);
   }
 
+  function isStructuredSupplementalItem(item: WorkItem): boolean {
+    return hasStructuredSupplemental && item.workItemCode === "supplemental_inspection";
+  }
+
   function openWorkItemModal(itemId: string | null = null) {
+    const item = workItems.find((entry) => entry.id === itemId);
+    if (item && isStructuredSupplementalItem(item)) {
+      handleOpenSupplementalInspection();
+      return;
+    }
     if (
       masterDataLoading ||
       purposeOptions.length === 0 ||
@@ -1039,6 +1075,7 @@ export default function WorkRecordReport({
     const nextItem: WorkItem = {
       id: editingWorkItemId ?? createWorkItemId(),
       workReportItemId: currentEditingItem?.workReportItemId ?? null,
+      sequenceNo: currentEditingItem?.sequenceNo,
       workItemTypeId: item.workItemTypeId,
       workItemCode: item.workItemCode,
       workItemOther: item.workItemOther,
@@ -1073,6 +1110,8 @@ export default function WorkRecordReport({
   function removeWorkItem(id: string) {
     const removingItem =
       workItems.find((item) => item.id === id) ?? null;
+
+    if (removingItem && isStructuredSupplementalItem(removingItem)) return;
 
     /**
      * ถ้าเป็นรายการที่เคยบันทึก Backend แล้ว
@@ -1196,7 +1235,31 @@ export default function WorkRecordReport({
     setError("");
   }
 
+  function navigateToSupplementalInspection() {
+    try {
+      if (!onOpenSupplementalInspection) return;
+      onOpenSupplementalInspection();
+    } catch (openError) {
+      setError(openError instanceof Error ? openError.message : "ไม่สามารถเปิดรายงานเสริม/ซ่อมได้");
+    }
+  }
+
+  function handleOpenSupplementalInspection() {
+    if (!onOpenSupplementalInspection || isSaving || isLoadingReport || masterDataLoading || reportLoadFailed) return;
+    if (timeRecordId === null || workReportId === null || !documentNo) {
+      setError("ไม่พบหัวรายงานนอกแผนเดิม กรุณาตรวจสอบรายการลงเวลาและเปิดรายงานใหม่");
+      return;
+    }
+    if (isDirty || deletedWorkReportItemIds.length > 0 || deletedWorkReportDetailIds.length > 0) {
+      setLeaveDestination("supplemental");
+      setUnsavedPromptOpen(true);
+      return;
+    }
+    navigateToSupplementalInspection();
+  }
+
   function handleCancel() {
+    setLeaveDestination("back");
     if (isDirty) {
       setUnsavedPromptOpen(true);
       return;
@@ -1207,10 +1270,16 @@ export default function WorkRecordReport({
 
   function handleStayOnPage() {
     setUnsavedPromptOpen(false);
+    setLeaveDestination("back");
   }
 
   function handleDiscardAndBack() {
     setUnsavedPromptOpen(false);
+    if (leaveDestination === "supplemental") {
+      setLeaveDestination("back");
+      navigateToSupplementalInspection();
+      return;
+    }
     onBack();
   }
 
@@ -1219,6 +1288,7 @@ export default function WorkRecordReport({
 
     if (!saved) {
       setUnsavedPromptOpen(false);
+      setLeaveDestination("back");
       return;
     }
 
@@ -1228,6 +1298,20 @@ export default function WorkRecordReport({
   }
 
   async function saveReport(): Promise<boolean> {
+    if (existingWorkReportId !== null && (
+      !Number.isSafeInteger(existingWorkReportId) || existingWorkReportId <= 0 ||
+      workReportId !== existingWorkReportId || !documentNo || reportLoadFailed ||
+      isLoadingReport || masterDataLoading || Boolean(masterDataError) || savedFormSnapshot === null || isSaving
+    )) {
+      setError("ยังไม่สามารถแก้ไขรายงานเดิมได้ กรุณาเปิดรายงานใหม่");
+      return false;
+    }
+    // Never modify a structured activity via the generic item APIs. If
+    // the marker cannot be identified, fail closed instead of renumbering it.
+    if (hasStructuredSupplemental && workItems.filter(isStructuredSupplementalItem).length !== 1) {
+      setError("ไม่พบรายการเสริม/ซ่อมที่ถูกต้อง กรุณาตรวจสอบข้อมูลก่อนบันทึก");
+      return false;
+    }
     if (timeRecordId === null) {
       setError("ไม่พบ time_record_id สำหรับบันทึกรายงาน");
       return false;
@@ -1308,6 +1392,16 @@ export default function WorkRecordReport({
 
     try {
       let savedWorkReportId = workReportId;
+      if (existingWorkReportId !== null) {
+        // Revalidate the server header before any writes; do not ensure or
+        // reactivate a missing/cancelled report in the history edit flow.
+        const existing = await workReportService.getSupplementalReportByTimeRecordId(timeRecordId, empCode);
+        if (existing.work_report_id !== existingWorkReportId || existing.time_record_id !== timeRecordId ||
+            existing.report_type !== "unplanned" || existing.report_status !== "active" ||
+            !existing.is_active || existing.mark_flag || getDocumentNo(existing) !== documentNo) {
+          throw new Error("รายงานเดิมไม่ตรงกับรายการที่เลือก หรือไม่พร้อมแก้ไข");
+        }
+      }
       let persistedSignatureValue = signatureValue;
       let persistedWorkItems = workItems;
       let persistedSection3Items = section3Items;
@@ -1321,6 +1415,7 @@ export default function WorkRecordReport({
        * โดยไม่ต้องส่ง purpose_selections
        */
       if (savedWorkReportId === null) {
+        if (existingWorkReportId !== null) throw new Error("ไม่พบรายงานเดิมสำหรับแก้ไข");
         const ensuredReport =
           await workReportService.ensureWorkReportByTimeRecordId(
             timeRecordId,
@@ -1340,7 +1435,7 @@ export default function WorkRecordReport({
       const updatePayload: WorkReportUpdate = SHOW_FUTURE_SECTIONS
         ? {
             purpose_selections: purposeSelections,
-            additional_note: null,
+            ...(hasStructuredSupplemental ? {} : { additional_note: null }),
             client_first_name: signatureValue?.firstName?.trim() || null,
             client_last_name: signatureValue?.lastName?.trim() || null,
             client_position: signatureValue?.position?.trim() || null,
@@ -1415,8 +1510,17 @@ export default function WorkRecordReport({
           );
         }
 
+        // Preserve persisted sequence numbers when a structured marker is
+        // present. Renumbering it would change supplemental audit metadata.
+        let nextSequenceNo = Math.max(0, ...workItems.map((item) => item.sequenceNo ?? 0));
         for (const [index, workItem] of workItems.entries()) {
-          const sequenceNo = index + 1;
+          if (isStructuredSupplementalItem(workItem)) {
+            syncedWorkItems.push(workItem);
+            continue;
+          }
+          const sequenceNo = hasStructuredSupplemental
+            ? (workItem.sequenceNo ?? ++nextSequenceNo)
+            : index + 1;
           const workItemOther =
             workItem.workItemCode === "other"
               ? workItem.workItemOther.trim() || null
@@ -1545,6 +1649,7 @@ export default function WorkRecordReport({
           syncedWorkItems.push({
             ...workItem,
             workReportItemId: savedWorkReportItemId,
+            sequenceNo,
             imageName: nextImageNames[0] ?? "",
             imageDataUrl: nextImageDataUrls[0] ?? "",
             imageNames: nextImageNames,
@@ -1685,10 +1790,11 @@ export default function WorkRecordReport({
   }
 
   async function handleSave() {
+    setLeaveDestination("back");
     const saved = await saveReport();
 
     if (saved) {
-      if (isCheckoutFlow) {
+      if (isCheckoutFlow && existingWorkReportId === null) {
         // ครั้งที่ 2: กด "บันทึกรายงาน" ระหว่าง flow ลงเวลาออก
         // บันทึกสำเร็จแล้วให้อยู่หน้ารายงานเดิม
         setBackAfterSaveSuccess(false);
@@ -1707,11 +1813,17 @@ export default function WorkRecordReport({
 
     if (backAfterSaveSuccess) {
       setBackAfterSaveSuccess(false);
+      if (leaveDestination === "supplemental") {
+        setLeaveDestination("back");
+        navigateToSupplementalInspection();
+        return;
+      }
       onBack();
     }
   }
 
   async function handleSaveAndCheckout() {
+    if (existingWorkReportId !== null) return;
     const saved = await saveReport();
 
     if (!saved) {
@@ -1726,17 +1838,32 @@ export default function WorkRecordReport({
     meetClientChecked ||
     otherAssignmentChecked;
 
-  const canSaveReport = SHOW_FUTURE_SECTIONS
+  const existingEditReady = existingWorkReportId === null || (
+    workReportId === existingWorkReportId && Boolean(documentNo) && !reportLoadFailed &&
+    !masterDataLoading && !masterDataError && savedFormSnapshot !== null
+  );
+  const canSaveReport = existingEditReady && (SHOW_FUTURE_SECTIONS
     ? hasSelectedPurpose
-    : workItems.length > 0 || deletedWorkReportItemIds.length > 0;
+    : workItems.length > 0 || deletedWorkReportItemIds.length > 0);
 
   const showCheckoutActions =
-    SHOW_FUTURE_SECTIONS && isCheckoutFlow && hasSavedReportData;
+    existingWorkReportId === null && SHOW_FUTURE_SECTIONS && isCheckoutFlow && hasSavedReportData;
 
   const editingWorkItem =
     editingWorkItemId === null
       ? null
       : workItems.find((item) => item.id === editingWorkItemId) ?? null;
+
+  // Hide the dedicated activity from new selections, but preserve legacy editing.
+  const modalWorkItemTypeOptions = useMemo(
+    () =>
+      workItemTypeOptions.filter(
+        (option) =>
+          option.work_item_code !== "supplemental_inspection" ||
+          option.work_item_type_id === editingWorkItem?.workItemTypeId,
+      ),
+    [workItemTypeOptions, editingWorkItem?.workItemTypeId],
+  );
 
   const workItemModalItemNumber =
     editingWorkItemId === null
@@ -1843,6 +1970,38 @@ export default function WorkRecordReport({
                 </div>
               </div>
             ) : null}
+
+            <button
+              type="button"
+              className={styles.supplementalInspectionButton}
+              onClick={handleOpenSupplementalInspection}
+              disabled={!onOpenSupplementalInspection || timeRecordId === null || masterDataLoading || isLoadingReport || isSaving || reportLoadFailed || Boolean(masterDataError)}
+            >
+              <span
+                className={styles.supplementalInspectionIcon}
+                aria-hidden="true"
+              >
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  focusable="false"
+                >
+                  <rect x="8" y="2" width="8" height="4" rx="1" />
+                  <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                  <path d="m9 14 2 2 4-4" />
+                </svg>
+              </span>
+              <span className={styles.supplementalInspectionLabel}>
+                <span>สุ่มตรวจเสริมการตรวจ</span>
+                <span>(บันทึกเหมือนตรวจตามแผน)</span>
+              </span>
+            </button>
 
             <div className={styles.formCard}>
               {SHOW_FUTURE_SECTIONS ? (
@@ -2062,16 +2221,19 @@ export default function WorkRecordReport({
                             <button
                               type="button"
                               onClick={() => openWorkItemModal(item.id)}
+                              disabled={isStructuredSupplementalItem(item) && (!onOpenSupplementalInspection || isSaving || isLoadingReport || reportLoadFailed)}
                             >
                               แก้ไข
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => removeWorkItem(item.id)}
-                            >
-                              ลบ
-                            </button>
+                            {!isStructuredSupplementalItem(item) ? (
+                              <button
+                                type="button"
+                                onClick={() => removeWorkItem(item.id)}
+                              >
+                                ลบ
+                              </button>
+                            ) : null}
                           </div>
                         </div>
                       </div>
@@ -2563,7 +2725,7 @@ export default function WorkRecordReport({
         <WorkItemModal
           itemNumber={workItemModalItemNumber}
           purposeOptions={purposeOptions}
-          workItemTypeOptions={workItemTypeOptions}
+          workItemTypeOptions={modalWorkItemTypeOptions}
           initialPurposeId={purposeId}
           initialValue={
             editingWorkItem

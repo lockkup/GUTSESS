@@ -29,6 +29,8 @@ from app.models.shift import Shift
 from app.models.time_record import TimeRecord
 from app.models.time_record_image import TimeRecordImage
 from app.models.work_report import WorkReport
+from app.models.work_report_item import WorkReportItem
+from app.models.work_report_item_type import WorkReportItemType
 from app.models.work_report_plan_item import WorkReportPlanItem
 
 
@@ -726,4 +728,233 @@ class WorkReportPlannedLookupService:
                 "[PlannedLookup] UNEXPECTED ERROR time_record_id=%s guard_duty_shift=%s",
                 time_record_id, guard_duty_shift,
             )
+            raise
+    # ============================================================
+    # Supplemental inspection: read-only lookup for an existing unplanned
+    # report. Keep all original planned entry points and A/B/C rules intact.
+    # ============================================================
+
+    @staticmethod
+    def _supplemental_context(
+        db: Session,
+        time_record_id: int,
+        caller_employee_code: str,
+    ) -> tuple[TimeRecord, WorkReport, WorkReportItem | None]:
+        # Local import avoids the module-level dependency cycle: the write
+        # service imports this lookup service to resolve guard-duty shifts.
+        from app.services.work_report import WorkReportService
+
+        # The router MUST supply an authenticated server-side identity.
+        current = WorkReportService._authorize_supplemental_record(
+            db, time_record_id, caller_employee_code,
+        )
+        report = WorkReportService.get_work_report_by_time_record_id(
+            db=db, time_record_id=time_record_id,
+        )
+        WorkReportService._validate_supplemental_header(report)
+
+        item_type = db.scalar(select(WorkReportItemType).where(
+            WorkReportItemType.work_item_code == "supplemental_inspection",
+            *WorkReportPlannedLookupService._active(WorkReportItemType),
+        ))
+        if item_type is None:
+            WorkReportPlannedLookupService._error(
+                status.HTTP_409_CONFLICT,
+                "Supplemental inspection activity type is missing or inactive",
+            )
+        markers = list(db.scalars(select(WorkReportItem).where(
+            WorkReportItem.work_report_id == report.work_report_id,
+            WorkReportItem.work_item_type_id == item_type.work_item_type_id,
+            WorkReportItem.mark_flag.is_(False),
+        )).all())
+        if len(markers) > 1 or any(not row.is_active for row in markers):
+            WorkReportPlannedLookupService._error(
+                status.HTTP_409_CONFLICT,
+                "Ambiguous or inactive supplemental activity; resolve existing records first",
+            )
+
+        # Only a committed supplemental save assigns both a guard shift and
+        # an active marker. Ordinary unplanned updates and legacy activity
+        # rows alone must not turn an unedited header into Case A.
+        if report.guard_shift_id is None:
+            existing_item = db.scalar(select(
+                WorkReportPlanItem.work_report_plan_item_id
+            ).where(
+                WorkReportPlanItem.work_report_id == report.work_report_id,
+                WorkReportPlanItem.mark_flag.is_(False),
+            ).limit(1))
+            if existing_item is not None:
+                WorkReportPlannedLookupService._error(
+                    status.HTTP_409_CONFLICT,
+                    "Unassigned supplemental report already contains section data",
+                )
+            # Match the first-save guard in the write service. Never treat an
+            # existing unplanned note as a supplemental headcount note.
+            if str(report.additional_note or "").strip():
+                WorkReportPlannedLookupService._error(
+                    status.HTTP_409_CONFLICT,
+                    "Existing unplanned additional note must be reviewed before the first supplemental save",
+                )
+            return current, report, None
+
+        if not markers:
+            WorkReportPlannedLookupService._error(
+                status.HTTP_409_CONFLICT,
+                "Saved supplemental inspection is missing its activity marker",
+            )
+        return current, report, markers[0]
+
+    @staticmethod
+    def get_supplemental_saved_guard_shift(
+        db: Session,
+        time_record_id: int,
+        *,
+        caller_employee_code: str,
+    ) -> GuardDutyShift | None:
+        """Read the saved supplemental shift, or None before its first save."""
+        _, report, marker = WorkReportPlannedLookupService._supplemental_context(
+            db, time_record_id, caller_employee_code,
+        )
+        if marker is None:
+            return None
+        shift = db.scalar(select(Shift).where(Shift.shift_id == report.guard_shift_id))
+        kind = WorkReportPlannedLookupService._classify_shift(shift) if shift else None
+        if kind is None:
+            WorkReportPlannedLookupService._error(
+                status.HTTP_409_CONFLICT,
+                "Saved guard duty shift cannot be identified from shift labels",
+            )
+        return kind
+
+    @staticmethod
+    def _supplemental_last_saved(
+        db: Session, marker: WorkReportItem,
+    ) -> dict[str, str | None]:
+        # The write service explicitly updates this marker on a supplemental
+        # save/shift correction. The shared header's updated_at/updated_by
+        # may instead describe an ordinary unplanned activity or signature.
+        saved_at = marker.updated_at or marker.created_at
+        saved_by_code = str(marker.updated_by or marker.created_by or "").strip()
+        if not isinstance(saved_at, datetime) or not saved_by_code:
+            WorkReportPlannedLookupService._error(
+                status.HTTP_409_CONFLICT,
+                "Saved supplemental inspection has invalid audit metadata",
+            )
+        bangkok = ZoneInfo("Asia/Bangkok")
+        saved_at = (
+            saved_at.replace(tzinfo=bangkok)
+            if saved_at.tzinfo is None else saved_at.astimezone(bangkok)
+        )
+        employee = db.execute(select(
+            Employees.first_name, Employees.last_name,
+        ).where(Employees.employee_code == saved_by_code)).first()
+        saved_by_name = None
+        if employee is not None:
+            saved_by_name = " ".join(
+                part for part in (
+                    str(employee.first_name or "").strip(),
+                    str(employee.last_name or "").strip(),
+                ) if part
+            ) or None
+        return {
+            "saved_at": saved_at.isoformat(timespec="seconds"),
+            "saved_by_code": saved_by_code,
+            "saved_by_name": saved_by_name,
+        }
+
+    @staticmethod
+    def get_supplemental_form_data(
+        db: Session,
+        time_record_id: int,
+        guard_duty_shift: GuardDutyShift,
+        *,
+        caller_employee_code: str,
+    ) -> dict[str, Any]:
+        """A: this supplemental save; B: earlier planned template; C: empty.
+
+        B intentionally reads planned history only, for the same location and
+        guard-duty shift. Prior supplemental reports do not become templates.
+        No writes, new report headers, assignment rows or document numbers.
+        """
+        try:
+            if guard_duty_shift not in ("day", "night"):
+                WorkReportPlannedLookupService._error(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "guard_duty_shift must be day or night",
+                )
+            current, report, marker = WorkReportPlannedLookupService._supplemental_context(
+                db, time_record_id, caller_employee_code,
+            )
+            selected_id = WorkReportPlannedLookupService._get_guard_shift_id(
+                db, guard_duty_shift,
+            )
+            if marker is not None and report.guard_shift_id == selected_id:
+                data = WorkReportPlannedLookupService._form_data(
+                    db, report, guard_duty_shift, current=True,
+                )
+                # Supplemental notes use the same report-level column as
+                # planned saves, not the activity marker's work_item_detail.
+                data["headcountNote"] = report.additional_note or ""
+                return {
+                    "case": "A",
+                    "report": data,
+                    "last_saved": WorkReportPlannedLookupService._supplemental_last_saved(
+                        db, marker,
+                    ),
+                }
+
+            # An existing save for the other shift stays untouched. Allow
+            # read-only B/C lookup; the write service prevents saving another
+            # shift to this time_record_id without an explicit correction.
+            location_id = WorkReportPlannedLookupService._location_id(current)
+            previous_location = func.coalesce(
+                TimeRecord.checkin_location_id, TimeRecord.checkout_location_id,
+            )
+            recorded_item_exists = select(
+                WorkReportPlanItem.work_report_plan_item_id
+            ).where(
+                WorkReportPlanItem.work_report_id == WorkReport.work_report_id,
+            ).exists()
+            previous = db.scalar(select(WorkReport).join(
+                TimeRecord, WorkReport.time_record_id == TimeRecord.time_record_id,
+            ).where(
+                WorkReport.report_type == "planned",
+                WorkReport.guard_shift_id == selected_id,
+                WorkReport.time_record_id != time_record_id,
+                WorkReport.report_status == "active",
+                *WorkReportPlannedLookupService._active(WorkReport),
+                previous_location == location_id,
+                TimeRecord.checkin.is_not(None),
+                TimeRecord.checkin < current.checkin,
+                # Skip automatically created headers with no actual save.
+                or_(
+                    recorded_item_exists,
+                    WorkReport.updated_by.is_not(None),
+                    func.length(func.trim(func.coalesce(WorkReport.additional_note, ""))) > 0,
+                ),
+            ).order_by(
+                TimeRecord.checkin.desc(), WorkReport.work_report_id.desc(),
+            ).limit(1))
+            if previous is None:
+                return {"case": "C", "headcounts": [], "last_saved": None}
+            return {
+                "case": "B",
+                "report": WorkReportPlannedLookupService._form_data(
+                    db, previous, guard_duty_shift, current=False,
+                ),
+                "last_saved": WorkReportPlannedLookupService._get_last_saved(
+                    db, current, selected_id,
+                ),
+            }
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                logger.exception("[SupplementalLookup] HTTP %s time_record_id=%s shift=%s",
+                                 exc.status_code, time_record_id, guard_duty_shift)
+            else:
+                logger.warning("[SupplementalLookup] HTTP %s time_record_id=%s: %s",
+                               exc.status_code, time_record_id, exc.detail)
+            raise
+        except Exception:
+            logger.exception("[SupplementalLookup] UNEXPECTED ERROR time_record_id=%s shift=%s",
+                             time_record_id, guard_duty_shift)
             raise

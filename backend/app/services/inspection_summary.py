@@ -424,6 +424,89 @@ def _load_latest_assignment_calls(
     return latest
 
 
+def _load_other_inspection_counts(
+    db: Session,
+    reports: dict[int, InspectionSummaryRow],
+    first_day: date,
+    next_month: date,
+) -> None:
+    """Attach distinct visit records from follow-up/assigned visits to daily cells.
+
+    Use the View's business workday and resolved shift. Resolve the historical
+    route-site link with the same ordering and effective dates as the View;
+    never duplicate a visit across overlapping route-site rows or pages.
+    Count each time_record_id once, including repeated visits by the same worker.
+    Completed and check-in-only visits are counted separately; a completed
+    visit takes precedence only for the same time_record_id.
+    """
+    if not reports:
+        return
+
+    stmt = text(
+        """
+        SELECT
+            rsl.route_site_location_id,
+            v.workday,
+            v.shift_id,
+            COUNT(DISTINCT v.time_record_id) AS visit_count,
+            COUNT(DISTINCT CASE
+                WHEN v.completed_datetime IS NOT NULL
+                THEN v.time_record_id
+            END) AS completed_count
+        FROM vw_checkin_unplanned AS v
+        JOIN route_site_location AS rsl
+          ON rsl.route_site_location_id = (
+              SELECT x.route_site_location_id
+              FROM route_site_location AS x
+              WHERE x.location_id = v.location_id
+                AND COALESCE(x.mark_flag, 0) = 0
+                AND (COALESCE(x.is_active, 1) = 1 OR x.effective_to IS NOT NULL)
+                AND x.effective_from <= v.workday
+                AND (x.effective_to IS NULL OR x.effective_to >= v.workday)
+              ORDER BY x.effective_from DESC, x.route_site_location_id DESC
+              LIMIT 1
+          )
+        WHERE v.location_id IN :location_ids
+          AND rsl.route_site_location_id IN :route_ids
+          AND v.workday >= :first_day
+          AND v.workday < :next_month
+          AND v.shift_id IN (1, 2)
+          AND v.started_datetime IS NOT NULL
+          AND NULLIF(TRIM(v.employee_code), '') IS NOT NULL
+        GROUP BY rsl.route_site_location_id, v.workday, v.shift_id
+        """
+    ).bindparams(
+        bindparam("location_ids", expanding=True),
+        bindparam("route_ids", expanding=True),
+    )
+    counts = db.execute(
+        stmt,
+        {
+            "location_ids": sorted({row.location_id for row in reports.values()}),
+            "route_ids": sorted(reports),
+            "first_day": first_day,
+            "next_month": next_month,
+        },
+    ).mappings().all()
+
+    for item in counts:
+        report_row = reports.get(int(item["route_site_location_id"]))
+        if report_row is None:
+            continue
+        workday = _as_date(item["workday"])
+        if not first_day <= workday < next_month:
+            continue
+        daily = report_row.days[workday.day - 1]
+        completed = int(item["completed_count"] or 0)
+        checkin_only = int(item["visit_count"] or 0) - completed
+        if int(item["shift_id"]) == 1:
+            daily.other_day_completed = completed
+            daily.other_day_checkin = checkin_only
+        elif int(item["shift_id"]) == 2:
+            daily.other_night_completed = completed
+            daily.other_night_checkin = checkin_only
+
+
 class InspectionSummaryService:
     """Read-only monthly inspection summary for on-screen and PDF consumers."""
 
@@ -534,6 +617,7 @@ class InspectionSummaryService:
         contract_code: str | None = None,
         page: int = 1,
         page_size: int = 30,
+        include_other: bool = False,
     ) -> InspectionSummaryResponse:
         first_day, last_day, next_month = _month_bounds(year, month)
         days_in_month = calendar.monthrange(year, month)[1]
@@ -1098,6 +1182,11 @@ class InspectionSummaryService:
             report_row = reports[site_id]
             report_row.planned_day_total += int(1 in shifts)
             report_row.planned_night_total += int(2 in shifts)
+
+        # ติดตาม / มอบหมาย: อ่านแยกจาก Assignment และไม่เปลี่ยนยอดตามแผน
+        # เปิดใช้เฉพาะเมื่อผู้เรียกส่ง include_other=True
+        if include_other:
+            _load_other_inspection_counts(db, reports, first_day, next_month)
 
         # Display selected weekdays from actual planned Assignment dates.
         # Do not affect assignment counts, check-in/out, or Rule Run history.
