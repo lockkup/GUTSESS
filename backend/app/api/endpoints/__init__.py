@@ -13,6 +13,9 @@ from .checkpoint_schedule_item_change import (
     router as checkpoint_schedule_item_change_router,
 )
 from .divisions import router as divisions_router
+from .employee_office_organization import (
+    router as employee_office_organization_router,
+)
 from .employees import router as employees_router
 from .guards import router as guards_router
 from .face_profile import router as face_profile_router
@@ -139,6 +142,12 @@ api_router.include_router(
     employees_router,
     prefix="/employees",
     tags=["employees"],
+)
+
+api_router.include_router(
+    employee_office_organization_router,
+    prefix="/employee-office-organizations",
+    tags=["employee_office_organizations"],
 )
 
 api_router.include_router(

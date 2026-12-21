@@ -4691,12 +4691,23 @@ class PatrolReportPdfService:
                             )
                         )
 
-                    if (
+                    is_supplemental_item = (
                         row.is_supplemental
                         and item.work_item_code == "supplemental_inspection"
                         and row.planned_work_report is not None
-                    ):
-                        item_body_story.extend(
+                    )
+                    if is_supplemental_item:
+                        # Keep only the headings together; the columns must be
+                        # top-level flowables to receive the real frame height.
+                        item_heading.setStyle(TableStyle([
+                            ("BOX", (0, 0), (-1, -1), 0.45,
+                             colors.HexColor("#6B7280")),
+                        ]))
+                        for heading in item_story + [item_heading]:
+                            heading.keepWithNext = True
+                        story.extend(item_story)
+                        story.extend(item_body_story)
+                        story.extend(
                             PatrolReportPdfService._build_planned_work_report_story(
                                 report=row.planned_work_report,
                                 styles=styles,
@@ -4705,6 +4716,8 @@ class PatrolReportPdfService:
                             )
                         )
                         rendered_supplemental_sections = True
+                        item_story = []
+                        item_body_story = []
 
                     if item.work_item_detail:
                         additional_detail_table = Table(
@@ -4758,6 +4771,10 @@ class PatrolReportPdfService:
                             )
                         )
                         item_body_story.append(additional_detail_table)
+
+                    if is_supplemental_item:
+                        story.extend(item_body_story)
+                        continue
 
                     # ปิดกรอบครบสี่ด้านเต็มความกว้าง แม้ไม่มีรูป/หมายเหตุ
                     # หรือเป็นรายละเอียดสุ่มตรวจ 1–7 แบบสองคอลัมน์.

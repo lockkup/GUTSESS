@@ -3015,7 +3015,7 @@ export default function WorkRecordReportPlan({
 
       <WorkReportSuccessModal
         open={saveSuccessOpen}
-        message={siteDraftSuccess
+        message={siteDraftSuccess || isSupplemental
           ? ""
           : `ข้อมูล${reportLabel}ถูกบันทึกเรียบร้อยแล้ว`}
         onOk={() => {

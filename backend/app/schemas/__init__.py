@@ -54,6 +54,13 @@ from app.schemas.departments import (
     DepartmentUpdate,
 )
 from app.schemas.divisions import DivisionResponse
+from app.schemas.employee_office_organization import (
+    EmployeeOfficeOrganizationBase,
+    EmployeeOfficeOrganizationCreate,
+    EmployeeOfficeOrganizationUpdate,
+    EmployeeOfficeOrganizationAction,
+    EmployeeOfficeOrganizationResponse,
+)
 from app.schemas.employee_permissions import (
     EmployeePermissionBase,
     EmployeePermissionCreate,
@@ -332,6 +339,11 @@ __all__ = [
     "DepartmentUpdate",
     "DepartmentResponse",
     "DivisionResponse",
+    "EmployeeOfficeOrganizationBase",
+    "EmployeeOfficeOrganizationCreate",
+    "EmployeeOfficeOrganizationUpdate",
+    "EmployeeOfficeOrganizationAction",
+    "EmployeeOfficeOrganizationResponse",
     "EmployeePermissionBase",
     "EmployeePermissionCreate",
     "EmployeePermissionUpdate",

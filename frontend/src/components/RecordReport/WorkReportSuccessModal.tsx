@@ -84,9 +84,11 @@ export default function WorkReportSuccessModal({
           </div>
         </div>
 
-        <div className={styles.body}>
-          {message}
-        </div>
+        {message?.trim() && (
+          <div className={styles.body}>
+            {message}
+          </div>
+        )}
 
         <div className={styles.footer}>
           <button

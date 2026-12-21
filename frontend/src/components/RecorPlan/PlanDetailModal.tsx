@@ -6,7 +6,7 @@ import PlannedReportValidationModal from "./PlannedValidationModal";
 import { guardsService } from "@/services/guards.service";
 import styles from "./PlanDetailModal.module.css";
 
-const isSixDigitPersonnelCode = (code: string): boolean => /^[0-9]{6}$/.test(code);
+const isValidPersonnelCode = (code: string): boolean => /^[A-Z0-9]{6}$/.test(code);
 
 /** กลุ่มรายละเอียดภายในจุดรักษาการณ์ของ RecorPlan */
 
@@ -90,9 +90,9 @@ export default function PlanDetailModal({
   const initialStaffName = initialValue?.staffName ?? "";
   const initialNamePrefix = initialValue?.namePrefix ?? "";
   const initialPosition = initialValue?.position ?? "";
-  const initialCode = initialValue?.personnelCode?.trim() ?? "";
+  const initialCode = initialValue?.personnelCode?.trim().toUpperCase() ?? "";
   // ไม่ตัดรหัสเดิมที่ผิดรูปแบบให้กลายเป็นรหัสของคนอื่นโดยอัตโนมัติ
-  const initialPersonnelCode = isSixDigitPersonnelCode(initialCode) ? initialCode : "";
+  const initialPersonnelCode = isValidPersonnelCode(initialCode) ? initialCode : "";
   const initialAppearanceIssue = initialValue?.appearanceIssue ?? "";
   const [detail, setDetail] = useState(initialDetail);
   const [staffName, setStaffName] = useState(initialStaffName);
@@ -202,10 +202,10 @@ export default function PlanDetailModal({
   const compactModal = isAppearance || isNote;
   async function handlePersonnelSearch() {
     const code = personnelCode.trim();
-    // รหัส 1–5 หลัก: แจ้งเตือนด้วย Modal เดิม ไม่เรียก Backend
-    if (!isSixDigitPersonnelCode(code)) {
+    // รหัส 1–5 ตัว: แจ้งเตือนด้วย Modal เดิม ไม่เรียก Backend
+    if (!isValidPersonnelCode(code)) {
       if (code.length >= 1 && code.length <= 5) {
-        setEmployeeAlert("กรุณาระบุรหัสพนักงาน 6 หลัก");
+        setEmployeeAlert("กรุณาระบุรหัสพนักงาน 6 ตัว (ตัวอักษรภาษาอังกฤษหรือตัวเลข)");
       } else {
         personnelCodeInputRef.current?.focus();
       }
@@ -274,7 +274,7 @@ export default function PlanDetailModal({
     const cleanDetail = detail.trim();
     const cleanStaffName = staffName.trim();
     const cleanPosition = position.trim();
-    if (isStaffing && !isSixDigitPersonnelCode(personnelCode)) {
+    if (isStaffing && !isValidPersonnelCode(personnelCode)) {
       personnelCodeInputRef.current?.focus();
       return;
     }
@@ -376,14 +376,14 @@ export default function PlanDetailModal({
                       id={`${titleId}-employee-code`}
                       className={styles.input}
                       type="text"
-                      inputMode="numeric"
+                      inputMode="text"
                       value={personnelCode}
                       maxLength={6}
                       disabled={busy}
                       autoComplete="off"
                       onChange={(event) => {
                         searchRequestIdRef.current += 1;
-                        setPersonnelCode(event.target.value.replace(/[^0-9]/g, "").slice(0, 6));
+                        setPersonnelCode(event.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 6));
                         setVerifiedPersonnelCode("");
                         setNotFoundPersonnelCode("");
                         setStaffName("");

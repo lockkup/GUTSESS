@@ -340,8 +340,9 @@ class _RowLogic:
         for d in range(lo, hi + 1):
             if not start <= self.dt(d) <= end or self.rid(d) != rule:
                 continue
-            for s in (shift,) if mode == 'FLEXIBLE_15' else SHIFTS:
-                scope = rule if mode == 'FLEXIBLE_MONTHLY' else None
+            # FLEXIBLE_15 assesses both shifts in the same half-month and Rule Set.
+            for s in SHIFTS:
+                scope = rule if mode in ('FLEXIBLE_MONTHLY', 'FLEXIBLE_15') else None
                 events = self.plan_events(d, s, scope)
                 if not self.planned(d, s, events) or self.mode(d, events) != mode:
                     continue
@@ -350,11 +351,13 @@ class _RowLogic:
                     entered.setdefault(s, d)
         if shift not in plans or shift in entered:
             return None
-        if mode == 'FLEXIBLE_15':
-            return 'overdue' if day == hi and self.today >= self.dt(hi) and end == self.dt(hi) else 'missed'
         other = 3 - shift
         if other in entered:
             return 'missed' if day == entered[other] else None
+        if mode == 'FLEXIBLE_15':
+            # All planned dates become overdue on the deadline only if neither
+            # shift entered. Preserve the original cut-off for replaced rules.
+            return 'overdue' if self.today >= self.dt(hi) and end == self.dt(hi) else 'missed'
         if self.today < start:
             return 'scheduled'
         overdue = self.today >= end if mode == 'FLEXIBLE_MONTHLY' else self.today > end
@@ -392,42 +395,52 @@ class _RowLogic:
         return (getattr(entry, prefix + '_completed', 0) or 0,
                 getattr(entry, prefix + '_checkin', 0) or 0)
 
-    def has_other_completed_in_cycle(self, start, end, reference, required_shift=None):
-        # Same effective cycle / Rule Set / mode as the web report. The
-        # visit must match a shift with a confirmed plan in this cycle.
+    def has_other_entry_in_cycle(self, start, end, reference, required_shift=None):
+        # Combined report only: match the web report's effective cycle, Rule Set
+        # and mode. Either completed or check-in-only other visits qualify.
+        reference_date = self.dt(reference)
         rule, mode = self.rid(reference), self.mode(reference)
+        if (not mode or start > end or start < self.dt(1) or end > self.dt(self.end)
+                or not start <= reference_date <= end):
+            return False
         allowed, days = set(), []
-        for d, entry in self.days.items():
-            if not 1 <= d <= self.end:
+        for d in range(1, self.end + 1):
+            dt = self.dt(d)
+            if not start <= dt <= end or self.rid(d) != rule:
                 continue
-            if not start <= self.dt(d) <= min(end, self.today):
+            events = self.plan_events(d, rule=rule)
+            if self.mode(d, events) != mode:
                 continue
-            if self.rid(d) != rule or self.mode(d) != mode:
-                continue
-            days.append(d)
-            if entry.planned_day > 0:
-                allowed.add(1)
-            if entry.planned_night > 0:
-                allowed.add(2)
-        return any(self.other_counts(d, shift)[0] > 0
+            # Confirm allowed shifts anywhere in the cycle, even if the other
+            # visit occurred before its planned assignment. Never infer a shift
+            # from an other visit itself.
+            for shift in SHIFTS:
+                if self.planned(d, shift, [e for e in events if e.shift_id == shift]):
+                    allowed.add(shift)
+            if d in self.days and dt <= self.today:
+                days.append(d)
+        return any(any(count > 0 for count in self.other_counts(d, shift))
                    for d in days for shift in allowed
                    if required_shift is None or shift == required_shift)
 
     def suppress_band_with_other(self, band):
         lo, hi = band
+        # WEEKLY has four main cycles; the fourth includes the month-end tail.
         if self.mode(lo) == 'WEEKLY' and lo >= 22 and hi >= 28:
             hi = self.end
-        return self.has_other_completed_in_cycle(self.dt(lo), self.dt(hi), lo)
+        return self.has_other_entry_in_cycle(self.dt(lo), self.dt(hi), lo)
 
-    def combined_overdue_status(self, day, shift, status):
-        if status != 'overdue':
+    def combined_red_status(self, day, shift, status):
+        # Only hide red warnings. Never change green/gray marks or totals.
+        if status not in ('missed', 'overdue'):
             return status
         selected = self.dt(day)
-        events = self.plan_events(day, shift)
+        rule = self.rid(day)
+        events = self.plan_events(day, shift, rule)
         mode = self.mode(day, events)
 
         def visit(start, end, required_shift=None):
-            return self.has_other_completed_in_cycle(start, end, day, required_shift)
+            return self.has_other_entry_in_cycle(start, end, day, required_shift)
 
         def calendar_visit(lo, hi, required_shift=None):
             return visit(self.dt(lo), self.dt(hi), required_shift)
@@ -440,20 +453,20 @@ class _RowLogic:
             relieved = calendar_visit(lo, hi)
         elif mode in ('SPLIT_MONTH', 'SPLIT_MONTH_WEEKDAY', 'FLEXIBLE_15'):
             lo, hi = (1, min(15, self.end)) if day <= 15 else (16, self.end)
-            relieved = calendar_visit(lo, hi, shift if mode == 'FLEXIBLE_15' else None)
+            relieved = calendar_visit(lo, hi)
         elif mode in ('FLEXIBLE_MONTHLY', 'EXACT_MONTHLY'):
             relieved = calendar_visit(1, self.end)
+        elif mode in ('FLEXIBLE_7', 'FLEXIBLE_N', 'EXACT_7', 'EXACT_15'):
+            # Require confirmed Rule Run boundaries for every relevant event,
+            # including still-open runs. Missing or cross-month dates must not
+            # hide a warning based on an assumed cycle.
+            relieved = bool(events) and all(
+                e.rule_run_start_date is not None and e.rule_run_end_date is not None
+                and e.rule_run_start_date <= selected <= e.rule_run_end_date
+                and visit(e.rule_run_start_date, e.rule_run_end_date) for e in events)
         else:
-            # FLEXIBLE_7 / FLEXIBLE_N / EXACT_7 / EXACT_15: confirmed closed runs only.
-            rule = self.rid(day)
-            runs = [e for e in events
-                    if (rule is None or e.schedule_rule_set_id is None or e.schedule_rule_set_id == rule)
-                    and e.rule_run_start_date is not None and e.rule_run_end_date is not None
-                    and e.rule_run_start_date <= selected <= e.rule_run_end_date < self.today]
-            relieved = bool(runs) and all(
-                self.dt(1) <= e.rule_run_start_date and e.rule_run_end_date <= self.dt(self.end)
-                and visit(e.rule_run_start_date, e.rule_run_end_date) for e in runs)
-        return 'missed' if relieved else status
+            return status
+        return None if relieved else status
 
     def display_cells(self, *, include_planned=True, include_other=False):
         combined = include_planned and include_other
@@ -472,7 +485,7 @@ class _RowLogic:
             marked_shifts = set()
             for shift, status in zip(SHIFTS, statuses):
                 if combined:
-                    status = self.combined_overdue_status(d, shift, status)
+                    status = self.combined_red_status(d, shift, status)
                 if band and status == 'missed':
                     status = 'overdue'
                 if not include_planned:
@@ -496,13 +509,14 @@ class _RowLogic:
                             completed_label += '\n(โทร)'
                         marks.append(('completed', completed_label))
                     if checkin > 0:
-                        marks.append(('checkin', f'{label}(R{checkin})'))
+                        checkin_label = f'{label}+R{checkin}' if status == 'checkin' else f'{label}(R{checkin})'
+                        marks.append(('checkin', checkin_label))
                 elif status is not None:
                     marked_shifts.add(shift)
                     if by_call:
                         label += '\n(โทร)'
                     marks.append((status, label))
-            show_other_shift = (mode in ('SPLIT_MONTH', 'FLEXIBLE_MONTHLY') and len(marked_shifts) == 2
+            show_other_shift = (mode in ('SPLIT_MONTH', 'FLEXIBLE_15', 'FLEXIBLE_MONTHLY') and len(marked_shifts) == 2
                                 and any(st in ('completed', 'checkin') for st, _ in marks))
             labels = [(st, '' if mode in FREE and st in ('missed', 'overdue')
                        and not show_other_shift else label) for st, label in marks]
@@ -1042,6 +1056,7 @@ class InspectionSummaryPdfService:
             ('overdue', ('D', 'N'), 'แดงเข้ม = ขาดตรวจต่อเนื่อง เลยกำหนดตามรอบ'),
             ('scheduled', ('D', 'N'), 'เทา = มีแผน แต่ยังไม่ถึงวันตรวจ'),
             ('completed', ('D+R1', 'N+R1'), 'ตรวจตามแผนสำเร็จและงานติดตาม / มอบหมายตรวจครบ 1 ครั้ง'),
+            ('checkin', ('D+R1', 'N+R1'), 'ตรวจตามแผนและงานติดตาม / มอบหมายเข้าตรวจแล้วแต่ยังไม่ออก 1 ครั้ง'),
             ('completed', ('D(R1)', 'N(R1)'), 'งานติดตาม / มอบหมาย ตรวจเข้า-ออกครบ 1 ครั้ง โดยไม่มีผลตรวจตามแผนสำเร็จที่แสดง'),
             ('checkin', ('D(R1)', 'N(R1)'), 'งานติดตาม / มอบหมาย เข้าตรวจแล้วแต่ยังไม่ออก 1 ครั้ง'),
             (None, (), 'R = จำนวนครั้งที่ตรวจติดตาม / มอบหมาย (รวมคนเดิมตรวจซ้ำ เริ่มที่ R1) นับในคอลัมน์รวมตามตัวกรองที่เลือก'),

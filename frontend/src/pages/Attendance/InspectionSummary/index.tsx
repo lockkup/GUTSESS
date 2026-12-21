@@ -1473,10 +1473,10 @@ function getFlexibleMonthlyCellStatus(
 }
 
 // FLEXIBLE_15: หนึ่งเดือนมี 2 ช่วง (1–15 และ 16–สิ้นเดือน)
-// กำหนดผลัด แต่ไม่กำหนดวันตรวจ: ตรวจแล้วแสดงสีเขียวเฉพาะวันที่มีหลักฐาน
-// วันอื่นในช่วงเดียวกันต้องว่าง ไม่แสดง D/N สีแดงหลังตรวจแล้ว
-// ยังไม่ตรวจ: วันก่อนครบกำหนดเป็นแดงอ่อน วันสุดท้ายของช่วงเป็นแดงเข้ม
-// (เมื่อถึงกำหนดแล้ว); ไม่คิดวันเศษ 29–31 เป็นรอบที่สาม
+// ตรวจทั้ง D/N ภายในครึ่งเดือนและ Rule Set เดียวกัน เหมือน SPLIT_MONTH
+// ผลัดที่เข้าตรวจแล้ว: แสดงเขียวเฉพาะวันที่มีผล วันอื่นว่าง
+// อีกผลัดที่ยังไม่เข้า: แดงอ่อนเฉพาะวันที่ผลัดแรกเข้าตรวจ
+// ไม่มีผลัดใดเข้า: แดงอ่อนก่อนครบกำหนด และแดงเข้มตลอดช่วงที่มีแผนเมื่อถึงกำหนด
 function getFlexible15CellStatus(
   item: InspectionSummaryRow,
   selectedDate: string,
@@ -1498,8 +1498,8 @@ function getFlexible15CellStatus(
   const effectiveEnd = activeRule?.effective_to && activeRule.effective_to < deadlineISO
     ? activeRule.effective_to : deadlineISO;
 
-  let hasEffectivePlan = false;
-  let hasEnteredInPeriod = false;
+  const hasEffectivePlan: Record<InspectionShift, boolean> = { 1: false, 2: false };
+  const firstEnteredDate: Partial<Record<InspectionShift, string>> = {};
 
   for (let plannedDay = firstDay; plannedDay <= lastDay; plannedDay += 1) {
     const dateISO = getISODate(year, month, plannedDay);
@@ -1507,31 +1507,43 @@ function getFlexible15CellStatus(
     const rule = getActiveRulePeriod(item, dateISO);
     if ((rule?.rule_set_id ?? null) !== (activeRule?.rule_set_id ?? null)) continue;
 
-    const scheduledEvents = events.filter(
-      (event) => event.planned_date === dateISO && event.shift_id === shift,
-    );
-    if (getModeForPlannedDate(item, dateISO, scheduledEvents) !== "FLEXIBLE_15") continue;
     const aggregate = item.days?.find((entry) => entry.day === plannedDay);
-    const plannedCount = shift === 1 ? aggregate?.planned_day : aggregate?.planned_night;
-    const hasPlanOnDate = plannedCount !== undefined
-      ? plannedCount > 0 : scheduledEvents.length > 0;
-    if (!hasPlanOnDate) continue;
-    hasEffectivePlan = true;
+    for (const plannedShift of [1, 2] as const) {
+      const scheduledEvents = events.filter(
+        (event) => event.planned_date === dateISO && event.shift_id === plannedShift &&
+          (activeRule == null || event.schedule_rule_set_id == null ||
+            event.schedule_rule_set_id === activeRule.rule_set_id),
+      );
+      if (getModeForPlannedDate(item, dateISO, scheduledEvents) !== "FLEXIBLE_15") continue;
+      const plannedCount = plannedShift === 1 ? aggregate?.planned_day : aggregate?.planned_night;
+      const hasPlanOnDate = plannedCount !== undefined
+        ? plannedCount > 0 : scheduledEvents.length > 0;
+      if (!hasPlanOnDate) continue;
+      hasEffectivePlan[plannedShift] = true;
 
-    const resultEvents = events.filter(
-      (event) => event.planned_date === dateISO && getEventShift(event) === shift,
-    );
-    const completedCount = shift === 1 ? aggregate?.completed_day : aggregate?.completed_night;
-    if ((completedCount ?? 0) > 0 ||
-        resultEvents.some((event) => event.counted_as_completed || hasCheckin(event))) {
-      hasEnteredInPeriod = true;
-      break;
+      const resultEvents = events.filter(
+        (event) => event.planned_date === dateISO && getEventShift(event) === plannedShift &&
+          (activeRule == null || event.schedule_rule_set_id == null ||
+            event.schedule_rule_set_id === activeRule.rule_set_id),
+      );
+      const completedCount = plannedShift === 1 ? aggregate?.completed_day : aggregate?.completed_night;
+      if (firstEnteredDate[plannedShift] === undefined &&
+          ((completedCount ?? 0) > 0 ||
+            resultEvents.some((event) => event.counted_as_completed || hasCheckin(event)))) {
+        firstEnteredDate[plannedShift] = dateISO;
+      }
     }
   }
 
-  if (!hasEffectivePlan || hasEnteredInPeriod) return null;
+  if (!hasEffectivePlan[shift] || firstEnteredDate[shift] !== undefined) return null;
+
+  const otherShift: InspectionShift = shift === 1 ? 2 : 1;
+  if (firstEnteredDate[otherShift] !== undefined) {
+    return selectedDate === firstEnteredDate[otherShift] ? "missed" : null;
+  }
+
   // ช่วงที่ถูกแทนที่ด้วย Rule Set ใหม่ก่อนครบกำหนด ห้ามสรุปแดงเข้มย้อนหลัง
-  if (selectedDate === deadlineISO && todayISO >= deadlineISO && effectiveEnd === deadlineISO) {
+  if (todayISO >= deadlineISO && effectiveEnd === deadlineISO) {
     return "overdue";
   }
   return "missed";
@@ -1617,10 +1629,10 @@ function getShiftCellStatus(
   return "missed";
 }
 
-// Combined report only: completed other work can remove a dark-red warning
-// within its own effective cycle, without changing planned events or totals.
-// The visit must match a shift that actually has a plan in that cycle.
-function hasOtherCompletedInCycle(
+// Combined report only: a completed other visit OR a check-in can hide
+// red warnings within the same effective inspection cycle. This is presentation
+// only; never change planned completion, green/gray marks or report totals.
+function hasOtherEntryInCycle(
   item: InspectionSummaryRow,
   year: number,
   month: number,
@@ -1634,23 +1646,35 @@ function hasOtherCompletedInCycle(
   const events = (item.events ?? []).filter((event) => event.status !== "cancelled");
   const mode = getModeForPlannedDate(item, referenceDate,
     events.filter((event) => event.planned_date === referenceDate));
+  const monthEnd = new Date(year, month, 0).getDate();
+  if (!mode || fromDate > toDate || fromDate < getISODate(year, month, 1) ||
+      toDate > getISODate(year, month, monthEnd) ||
+      referenceDate < fromDate || referenceDate > toDate) return false;
+
   const allowed = new Set<InspectionShift>();
   const days: InspectionSummaryDay[] = [];
-  for (const entry of item.days ?? []) {
-    const dateISO = getISODate(year, month, entry.day);
-    if (dateISO < fromDate || dateISO > toDate || dateISO > todayISO) continue;
+  for (let day = 1; day <= monthEnd; day += 1) {
+    const dateISO = getISODate(year, month, day);
+    if (dateISO < fromDate || dateISO > toDate) continue;
     if ((getActiveRulePeriod(item, dateISO)?.rule_set_id ?? null) !== ruleId) continue;
-    if (getModeForPlannedDate(item, dateISO,
-      events.filter((event) => event.planned_date === dateISO)) !== mode) continue;
-    days.push(entry);
-    if (entry.planned_day > 0) allowed.add(1);
-    if (entry.planned_night > 0) allowed.add(2);
+    const plannedEvents = events.filter((event) => event.planned_date === dateISO &&
+      (ruleId == null || event.schedule_rule_set_id == null || event.schedule_rule_set_id === ruleId));
+    if (getModeForPlannedDate(item, dateISO, plannedEvents) !== mode) continue;
+    const entry = item.days?.find((value) => value.day === day);
+    // Allowed shifts come from confirmed plans anywhere in this cycle, even
+    // when the actual other visit occurs before its scheduled assignment.
+    for (const shift of [1, 2] as const) {
+      const plannedCount = shift === 1 ? entry?.planned_day : entry?.planned_night;
+      if (plannedCount !== undefined ? plannedCount > 0 :
+          plannedEvents.some((event) => event.shift_id === shift)) allowed.add(shift);
+    }
+    if (entry && dateISO <= todayISO) days.push(entry);
   }
   return days.some((entry) =>
     (allowed.has(1) && (requiredShift == null || requiredShift === 1) &&
-      (entry.other_day_completed ?? 0) > 0) ||
+      ((entry.other_day_completed ?? 0) > 0 || (entry.other_day_checkin ?? 0) > 0)) ||
     (allowed.has(2) && (requiredShift == null || requiredShift === 2) &&
-      (entry.other_night_completed ?? 0) > 0),
+      ((entry.other_night_completed ?? 0) > 0 || (entry.other_night_checkin ?? 0) > 0)),
   );
 }
 
@@ -1668,13 +1692,12 @@ function suppressOverdueBandWithOther(
   const endDay = mode === "WEEKLY" && band.fromDay >= 22 && band.toDay >= 28
     ? new Date(year, month, 0).getDate() : band.toDay;
   const end = getISODate(year, month, endDay);
-  return hasOtherCompletedInCycle(item, year, month, start, end, start, todayISO);
+  return hasOtherEntryInCycle(item, year, month, start, end, start, todayISO);
 }
 
-// Keep missed (light red) on actual planned days; only downgrade overdue.
-// Fixed-date cycles share the existing Rule Run boundaries. Free-date cycles
-// use the same calendar ranges as the original display logic.
-function getCombinedOverdueStatus(
+// Only red states can be hidden. DAILY requires the same day AND shift;
+// other modes accept either shift actually planned in that effective cycle.
+function getCombinedRedStatus(
   item: InspectionSummaryRow,
   day: number,
   shift: InspectionShift,
@@ -1683,52 +1706,47 @@ function getCombinedOverdueStatus(
   month: number,
   todayISO: string,
 ): InspectionCellStatus {
-  if (status !== "overdue") return status;
+  if (status !== "missed" && status !== "overdue") return status;
   const selectedDate = getISODate(year, month, day);
   const monthEnd = new Date(year, month, 0).getDate();
+  const activeRule = getActiveRulePeriod(item, selectedDate);
   const events = (item.events ?? []).filter((event) => event.status !== "cancelled" &&
-    event.planned_date === selectedDate && event.shift_id === shift);
+    event.planned_date === selectedDate && event.shift_id === shift &&
+    (activeRule == null || event.schedule_rule_set_id == null ||
+      event.schedule_rule_set_id === activeRule.rule_set_id));
   const mode = getModeForPlannedDate(item, selectedDate, events);
   const hasVisit = (from: string, to: string, requiredShift?: InspectionShift) =>
-    hasOtherCompletedInCycle(item, year, month, from, to, selectedDate, todayISO, requiredShift);
+    hasOtherEntryInCycle(item, year, month, from, to, selectedDate, todayISO, requiredShift);
   const hasCalendarVisit = (from: number, to: number, requiredShift?: InspectionShift) =>
     hasVisit(getISODate(year, month, from), getISODate(year, month, to), requiredShift);
 
   if (mode === "DAILY") {
-    return hasCalendarVisit(day, day, shift) ? "missed" : status;
+    return hasCalendarVisit(day, day, shift) ? null : status;
   }
   if (mode === "WEEKLY") {
     const from = Math.min(Math.floor((day - 1) / 7) * 7 + 1, 22);
-    // Week 4 includes the remainder of the month, but the helper still
-    // excludes visits from any different effective Rule Set.
     const to = from === 22 ? monthEnd : Math.min(from + 6, monthEnd);
-    return hasCalendarVisit(from, to) ? "missed" : status;
+    return hasCalendarVisit(from, to) ? null : status;
   }
   if (mode === "SPLIT_MONTH" || mode === "SPLIT_MONTH_WEEKDAY" || mode === "FLEXIBLE_15") {
     const from = day <= 15 ? 1 : 16;
     const to = day <= 15 ? Math.min(15, monthEnd) : monthEnd;
-    return hasCalendarVisit(from, to, mode === "FLEXIBLE_15" ? shift : undefined) ? "missed" : status;
+    return hasCalendarVisit(from, to) ? null : status;
   }
   if (mode === "FLEXIBLE_MONTHLY" || mode === "EXACT_MONTHLY") {
-    return hasCalendarVisit(1, monthEnd) ? "missed" : status;
+    return hasCalendarVisit(1, monthEnd) ? null : status;
   }
 
-  // FLEXIBLE_7, FLEXIBLE_N, EXACT_7, EXACT_15: never invent cycle dates.
-  // Only a confirmed, closed Rule Run can be relieved by other work.
-  const activeRule = getActiveRulePeriod(item, selectedDate);
-  const runs = events.filter((event) =>
-    (activeRule == null || event.schedule_rule_set_id == null ||
-      event.schedule_rule_set_id === activeRule.rule_set_id) &&
-    event.rule_run_start_date != null && event.rule_run_end_date != null &&
-    event.rule_run_start_date <= selectedDate && selectedDate <= event.rule_run_end_date &&
-    event.rule_run_end_date < todayISO,
-  );
-  // If the report does not contain the whole run, do not infer missing evidence.
-  if (runs.length > 0 && runs.every((event) =>
-    event.rule_run_start_date! >= getISODate(year, month, 1) &&
-    event.rule_run_end_date! <= getISODate(year, month, monthEnd) &&
-    hasVisit(event.rule_run_start_date!, event.rule_run_end_date!),
-  )) return "missed";
+  // Only use confirmed Rule Run dates, including still-open runs. With missing
+  // or cross-month boundaries, keep the warning rather than guess the cycle.
+  if (mode !== "FLEXIBLE_7" && mode !== "FLEXIBLE_N" &&
+      mode !== "EXACT_7" && mode !== "EXACT_15") return status;
+  if (events.length > 0 && events.every((event) => {
+    const from = event.rule_run_start_date;
+    const to = event.rule_run_end_date;
+    return from != null && to != null && from <= selectedDate && selectedDate <= to &&
+      hasVisit(from, to);
+  })) return null;
   return status;
 }
 
@@ -1772,7 +1790,7 @@ function getOtherShiftMarks(
       shift,
       status: "checkin",
       completedByCall: false,
-      label: `${shift}(R${checkin})`,
+      label: plannedStatus === "checkin" ? `${shift}+R${checkin}` : `${shift}(R${checkin})`,
       visitCount: checkin,
     });
   }
@@ -2430,10 +2448,10 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                         );
                         const isOverdueBandDay = isWeeklyOverdueBandDay || isExactOverdueBandDay;
                         const combinedDayStatus = combineOther
-                          ? getCombinedOverdueStatus(item, day, 1, dayStatus, year - 543, month, todayISO)
+                          ? getCombinedRedStatus(item, day, 1, dayStatus, year - 543, month, todayISO)
                           : dayStatus;
                         const combinedNightStatus = combineOther
-                          ? getCombinedOverdueStatus(item, day, 2, nightStatus, year - 543, month, todayISO)
+                          ? getCombinedRedStatus(item, day, 2, nightStatus, year - 543, month, todayISO)
                           : nightStatus;
                         const displayDayStatus =
                           isOverdueBandDay && combinedDayStatus === "missed" ? "overdue" : combinedDayStatus;
@@ -2453,11 +2471,12 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                           ...getOtherShiftMarks("N", showPlanned ? displayNightStatus : null,
                             showPlanned && nightCompletedByCall, otherNightCompleted, otherNightCheckin),
                         ].filter((mark) => mark.status !== null);
-                        // SPLIT_MONTH / FLEXIBLE_MONTHLY: หากวันเดียวกันมีผลตรวจเขียวในกะหนึ่ง
+                        // SPLIT_MONTH / FLEXIBLE_15 / FLEXIBLE_MONTHLY: หากวันเดียวกันมีผลตรวจเขียวในกะหนึ่ง
                         // แสดง D และ N ทั้งคู่แบบเศษส่วน แม้อีกกะจะเป็นแดงอ่อน
                         // ถ้ายังไม่มีการเข้าตรวจเลย คงพื้นหลังแดงโดยไม่มีข้อความ D/N
                         const showOtherShiftWithEntered =
-                          (cellMode === "SPLIT_MONTH" || cellMode === "FLEXIBLE_MONTHLY") &&
+                          (cellMode === "SPLIT_MONTH" || cellMode === "FLEXIBLE_15" ||
+                            cellMode === "FLEXIBLE_MONTHLY") &&
                           new Set(statuses.map((mark) => mark.shift)).size === 2 && statuses.some((mark) =>
                             mark.status === "completed" || mark.status === "checkin",
                           );
@@ -2658,6 +2677,7 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                 <>
                   {([
                     { marks: ["D+R1", "N+R1"], status: "completed", label: "ตรวจตามแผนสำเร็จและงานติดตาม / มอบหมายตรวจครบ 1 ครั้ง" },
+                    { marks: ["D+R1", "N+R1"], status: "checkin", label: "ตรวจตามแผนและงานติดตาม / มอบหมายเข้าตรวจแล้วแต่ยังไม่ออก 1 ครั้ง" },
                     { marks: ["D(R1)", "N(R1)"], status: "completed", label: "งานติดตาม / มอบหมาย ตรวจเข้า-ออกครบ 1 ครั้ง โดยไม่มีผลตรวจตามแผนสำเร็จที่แสดง" },
                     { marks: ["D(R1)", "N(R1)"], status: "checkin", label: "งานติดตาม / มอบหมาย เข้าตรวจแล้วแต่ยังไม่ออก 1 ครั้ง" },
                   ] as const).map(({ marks, status, label }) => (

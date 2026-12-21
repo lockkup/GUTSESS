@@ -8,6 +8,7 @@ from .checkpoint_schedule_item import CheckpointScheduleItem
 from .checkpoint_schedule_item_change import CheckpointScheduleItemChange
 from .departments import Department
 from .divisions import Divisions
+from .employee_office_organization import EmployeeOfficeOrganization
 from .employee_permissions import EmployeePermission
 from .employees import Employees
 from .face_profile import FaceProfile
@@ -66,6 +67,7 @@ __all__ = [
     "CheckpointScheduleItemChange",
     "Department",
     "Divisions",
+    "EmployeeOfficeOrganization",
     "EmployeePermission",
     "Employees",
     "FaceProfile",
