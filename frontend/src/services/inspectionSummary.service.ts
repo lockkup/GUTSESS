@@ -158,6 +158,29 @@ export type InspectionSummaryParams = {
 };
 
 // ============================================================
+// Site Details Update
+// ============================================================
+
+export type InspectionSummarySiteDetailsUpdateRequest = {
+  employee_code: string;
+  location_id: number;
+  department_id: number;
+  division_id: number;
+  route_id: number;
+  location_detail: string | null;
+  supervisor: string | null;
+  telephone: string | null;
+  liability_amount: string | null;
+};
+
+export type InspectionSummarySiteDetailsUpdateResponse = Omit<
+  InspectionSummarySiteDetailsUpdateRequest,
+  "employee_code"
+> & {
+  updated_at: string;
+};
+
+// ============================================================
 // PDF Export Jobs
 // ============================================================
 
@@ -329,6 +352,14 @@ export const inspectionSummaryService = {
     return api.get<InspectionSummaryResponse>(
       `${INSPECTION_SUMMARY_BASE_PATH}/monthly`,
       queryParams,
+    );
+  },
+
+  /** แก้ไขข้อมูลหน่วยงานผ่าน API เดิม โดยไม่แก้ไขพิกัด */
+  updateSiteDetails(payload: InspectionSummarySiteDetailsUpdateRequest) {
+    return api.post<InspectionSummarySiteDetailsUpdateResponse>(
+      "/patrol-areas/update-details",
+      payload,
     );
   },
 

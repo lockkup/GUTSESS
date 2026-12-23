@@ -726,3 +726,49 @@
 .dayCell .shiftMarks:has(.shiftMark ~ .shiftMark) .shiftCallMark {
   min-height: 24px !important;
 }
+
+/* ปุ่มแก้ไขข้อมูลหน่วยงานภายในคอลัมน์จุดรักษาการณ์ */
+.editSiteButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 26px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid #cdd8e7;
+  border-radius: 5px;
+  background: #fff;
+  color: #1b578f;
+  font: inherit;
+  font-size: var(--inspection-site-detail-font-size);
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.editSiteButton:not(:disabled):hover {
+  background: #e9f0f8;
+  border-color: #1b578f;
+}
+
+.editSiteButton:focus-visible {
+  outline: 3px solid rgba(28, 89, 153, 0.23);
+  outline-offset: 2px;
+}
+
+.editSiteButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 700px) {
+  .editSiteButton {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 11px;
+  }
+}

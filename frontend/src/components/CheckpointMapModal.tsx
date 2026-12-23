@@ -79,6 +79,7 @@ type DetailsDraft = {
 type PendingDetailsAction = "cancel-edit" | "close-modal";
 
 type CheckpointMapModalProps = {
+  mode?: "map" | "details";
   open: boolean;
   location: CheckpointMapLocation | null;
   loading?: boolean;
@@ -211,6 +212,7 @@ function readCurrentPosition(): Promise<GeolocationPosition> {
 
 export default function CheckpointMapModal({
   open,
+  mode = "map",
   location,
   loading = false,
   errorMessage = null,
@@ -221,6 +223,7 @@ export default function CheckpointMapModal({
   onUpdateDetails,
   onClose,
 }: CheckpointMapModalProps) {
+  const detailsOnly = mode === "details";
   const lat = useMemo(() => toFiniteNumber(location?.latitude), [location]);
   const lng = useMemo(() => toFiniteNumber(location?.longitude), [location]);
   const radiusMeter = useMemo(() => toFiniteNumber(location?.radiusMeter) ?? 0, [location]);
@@ -269,7 +272,7 @@ export default function CheckpointMapModal({
   const detailsPreviewAllowed = canEditDetails && !onUpdateDetails && detailsReady;
   const detailsCanOpen = detailsAllowed || detailsPreviewAllowed;
 
-  const showEditMode = !loading && !errorMessage && !permissionLoading &&
+  const showEditMode = !detailsOnly && !loading && !errorMessage && !permissionLoading &&
     isSettingAllowed(updateSetting, context, today);
   const permissionPeriodText = showEditMode ? getPermissionPeriodText(updateSetting) : "";
 
@@ -281,11 +284,11 @@ export default function CheckpointMapModal({
     : "#";
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || detailsOnly) return;
     setToday(getBangkokDate());
     const timer = window.setInterval(() => setToday(getBangkokDate()), 30_000);
     return () => window.clearInterval(timer);
-  }, [open]);
+  }, [open, detailsOnly]);
 
   useEffect(() => {
     setSelectedRadius(isRadiusOption(radiusMeter) ? radiusMeter : 50);
@@ -306,15 +309,23 @@ export default function CheckpointMapModal({
   useEffect(() => {
     detailsOperationRef.current += 1;
     detailsBusyRef.current = false;
-    setDetailsDraft(null);
-    setInitialDetailsDraft(null);
+    const draft = open && detailsOnly && canEditDetails && hasDetailsUpdateHandler && location && context
+      ? {
+          locationDetail: location.locationDetail ?? "",
+          supervisor: location.supervisor ?? "",
+          telephone: location.telephone ?? "",
+          liabilityAmount: location.liabilityAmount?.trim() || location.liability_amount?.trim() || "",
+        }
+      : null;
+    setDetailsDraft(draft);
+    setInitialDetailsDraft(draft ? { ...draft } : null);
     setPendingDetailsAction(null);
     setCloseAfterConfirmation(null);
     setIsSavingDetails(false);
     setDetailsError(null);
     return () => { detailsOperationRef.current += 1; };
     // ไม่ล้างข้อมูลที่กำลังแก้ไขเพียงเพราะ Parent กำลังโหลดข้อมูลใหม่
-  }, [open, contextKey, canEditDetails, hasDetailsUpdateHandler]);
+  }, [open, contextKey, canEditDetails, hasDetailsUpdateHandler, detailsOnly]);
 
   const handleRequestClose = useCallback(() => {
     if (!open || busyRef.current || detailsBusyRef.current || pendingDetailsAction) return;
@@ -388,10 +399,11 @@ export default function CheckpointMapModal({
   function handleCancelDetails() {
     if (busyRef.current || detailsBusyRef.current || pendingDetailsAction) return;
     if (isDetailsDirty) {
-      setPendingDetailsAction("cancel-edit");
+      setPendingDetailsAction(detailsOnly ? "close-modal" : "cancel-edit");
       return;
     }
-    finishDetailsEdit();
+    if (detailsOnly) onClose();
+    else finishDetailsEdit();
   }
 
   function handleDiscardDetails() {
@@ -418,7 +430,7 @@ export default function CheckpointMapModal({
         liabilityAmount: detailsDraft.liabilityAmount.trim() || null,
       });
       if (detailsOperationRef.current === operation) {
-        const shouldClose = pendingDetailsAction === "close-modal";
+        const shouldClose = detailsOnly || pendingDetailsAction === "close-modal";
         finishDetailsEdit();
         if (shouldClose) setCloseAfterConfirmation(contextKey);
       }
@@ -503,7 +515,7 @@ export default function CheckpointMapModal({
       className={styles.overlay}
       role="dialog"
       aria-modal="true"
-      aria-label="พิกัดเข้าตรวจหน่วยงาน"
+      aria-label={detailsOnly ? "ข้อมูลหน่วยงาน" : "พิกัดเข้าตรวจหน่วยงาน"}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) handleRequestClose();
       }}
@@ -519,10 +531,10 @@ export default function CheckpointMapModal({
           <X size={22} strokeWidth={3} />
         </button>
 
-        <h2 className={styles.title}>พิกัดเข้าตรวจหน่วยงาน</h2>
+        <h2 className={styles.title}>{detailsOnly ? "ข้อมูลหน่วยงาน" : "พิกัดเข้าตรวจหน่วยงาน"}</h2>
         <p className={styles.unitName}>{unitName}</p>
 
-        {showEditMode ? (
+        {!detailsOnly && (showEditMode ? (
           <>
             <p className={styles.updateDescription}>
               กรุณาเลือกข้อมูลเพื่อแก้ไขพิกัด<br />
@@ -536,16 +548,16 @@ export default function CheckpointMapModal({
           <p className={styles.description}>
             ระบบกำหนดพิกัดนี้ไว้สำหรับการกดเข้า/ออกงาน กรุณาอยู่ภายในรัศมีที่กำหนดก่อนทำรายการ
           </p>
-        )}
+        ))}
 
-        <div className={styles.infoBox}>
+        {(!detailsOnly || loading || errorMessage || !detailsAllowed) && <div className={styles.infoBox}>
           {loading ? (
-            <p className={styles.infoText}>กำลังโหลดพิกัด...</p>
+            <p className={styles.infoText}>{detailsOnly ? "กำลังโหลดข้อมูลหน่วยงาน..." : "กำลังโหลดพิกัด..."}</p>
           ) : errorMessage ? (
             <p className={styles.errorText}>{errorMessage}</p>
           ) : location ? (
             <>
-              {hasValidCoordinate ? (
+              {!detailsOnly && <>{hasValidCoordinate ? (
                 <p className={styles.infoText}>
                   <span className={styles.infoLabel}>พิกัด:</span>{" "}
                   {formatNumber(lat)}, {formatNumber(lng)}
@@ -557,6 +569,7 @@ export default function CheckpointMapModal({
                 <span className={styles.infoLabel}>รัศมีที่อนุญาต:</span>{" "}
                 {totalRadiusMeter > 0 ? `${totalRadiusMeter} เมตร` : "-"}
               </p>
+              </>}
               <p className={styles.infoText}>
                 <span className={styles.infoLabel}>ข้อตกลงพิเศษ:</span>{" "}
                 {location?.locationDetail?.trim() || "-"}
@@ -577,7 +590,7 @@ export default function CheckpointMapModal({
           ) : (
             <p className={styles.errorText}>ไม่พบพิกัดของหน่วยงานนี้</p>
           )}
-        </div>
+        </div>}
 
         {!loading && !errorMessage && location && (
           detailsDraft && detailsCanOpen ? (
@@ -636,7 +649,7 @@ export default function CheckpointMapModal({
                 </button>
               </div>
             </div>
-          ) : (
+          ) : !detailsOnly ? (
             <button
               type="button"
               className={styles.secondaryButton}
@@ -645,7 +658,7 @@ export default function CheckpointMapModal({
             >
               แก้ไขข้อมูล
             </button>
-          )
+          ) : null
         )}
 
         {showEditMode && !detailsDraft && (
@@ -686,7 +699,7 @@ export default function CheckpointMapModal({
         )}
 
         {updateError && <p className={styles.updateError} role="alert">{updateError}</p>}
-        {!detailsDraft && (
+        {!detailsOnly && !detailsDraft && (
           <>
             <div className={styles.mapBox}>
               {hasValidCoordinate && !loading && !errorMessage ? (

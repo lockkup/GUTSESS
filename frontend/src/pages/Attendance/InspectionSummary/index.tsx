@@ -6,6 +6,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowLeft,
   faFilePdf,
+  faPenToSquare,
   faMagnifyingGlass,
   faRotateLeft,
 } from "@fortawesome/free-solid-svg-icons";
@@ -18,11 +19,19 @@ import {
   type InspectionSummaryResponse,
   type InspectionSummaryRulePeriod,
 } from "@/services/inspectionSummary.service";
+import CheckpointMapModal, {
+  type CheckpointMapLocation,
+  type CheckpointMapDetailsUpdatePayload,
+} from "@/components/CheckpointMapModal";
 import LoadingModal from "@/components/LoadingModal";
 import styles from "./InspectionSummary.module.css";
 
 export type InspectionSummaryRow = {
   id: string;
+  locationId?: number;
+  departmentId?: number;
+  divisionId?: number;
+  routeId?: number;
   code: string;
   category: string;
   siteName: string;
@@ -120,6 +129,10 @@ function thaiDate(value: string | null | undefined): string {
 function mapApiRow(item: InspectionSummaryResponse["rows"][number]): InspectionSummaryRow {
   return {
     id: String(item.route_site_location_id),
+    locationId: item.location_id,
+    departmentId: item.department_id,
+    divisionId: item.division_id,
+    routeId: item.route_id,
     code: item.contract_code || "-",
     category: "-", // ประเภทหน่วยงานยังไม่มีแหล่งข้อมูลที่ยืนยันแล้ว
     siteName: item.location_name,
@@ -1838,7 +1851,79 @@ export default function InspectionSummary({ onBack, rows }: Props) {
 
   const [options, setOptions] = useState<InspectionSummaryFilterOptions>(EMPTY_OPTIONS);
   const [report, setReport] = useState<InspectionSummaryResponse | null>(null);
+  const [editingSite, setEditingSite] = useState<CheckpointMapLocation | null>(null);
   const [loading, setLoading] = useState(false);
+
+  function canEditSite(item: InspectionSummaryRow): boolean {
+    return rows === undefined && Boolean(getExportEmployeeCode()) &&
+      [item.locationId, item.departmentId, item.divisionId, item.routeId]
+        .every((id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0);
+  }
+
+  function openSiteDetails(item: InspectionSummaryRow) {
+    if (!canEditSite(item)) return;
+    setEditingSite({
+      contractCode: item.code,
+      locationName: item.siteName,
+      latitude: null,
+      longitude: null,
+      locationDetail: item.specialAgreement ?? null,
+      supervisor: item.supervisor ?? null,
+      telephone: item.telephone ?? null,
+      liabilityAmount: item.liabilityAmount ?? null,
+      updateContext: {
+        locationId: item.locationId!,
+        departmentId: item.departmentId!,
+        divisionId: item.divisionId!,
+        routeId: item.routeId!,
+      },
+    });
+  }
+
+  async function handleUpdateSiteDetails(payload: CheckpointMapDetailsUpdatePayload): Promise<void> {
+    const employeeCode = getExportEmployeeCode();
+    const context = editingSite?.updateContext;
+    if (!employeeCode || !context || context.locationId !== payload.locationId ||
+        context.departmentId !== payload.departmentId || context.divisionId !== payload.divisionId ||
+        context.routeId !== payload.routeId) {
+      throw new Error("ไม่พบข้อมูลผู้ใช้งานหรือหน่วยงานที่ต้องการแก้ไข");
+    }
+    const result = await inspectionSummaryService.updateSiteDetails({
+      employee_code: employeeCode,
+      location_id: payload.locationId,
+      department_id: payload.departmentId,
+      division_id: payload.divisionId,
+      route_id: payload.routeId,
+      location_detail: payload.locationDetail,
+      supervisor: payload.supervisor,
+      telephone: payload.telephone,
+      liability_amount: payload.liabilityAmount,
+    });
+    if (result.location_id !== context.locationId || result.department_id !== context.departmentId ||
+        result.division_id !== context.divisionId || result.route_id !== context.routeId ||
+        ![result.location_detail, result.supervisor, result.telephone, result.liability_amount]
+          .every((value) => value === null || typeof value === "string")) {
+      throw new Error("ข้อมูลตอบกลับไม่ตรงกับหน่วยงาน กรุณาค้นหารายงานใหม่");
+    }
+    if (!mountedRef.current) return;
+    setReport((previous) => previous ? {
+      ...previous,
+      rows: previous.rows.map((item) => item.location_id === result.location_id ? {
+        ...item,
+        location_detail: result.location_detail,
+        supervisor: result.supervisor,
+        telephone: result.telephone,
+        liability_amount: result.liability_amount,
+      } : item),
+    } : previous);
+    setEditingSite((previous) => previous ? {
+      ...previous,
+      locationDetail: result.location_detail,
+      supervisor: result.supervisor,
+      telephone: result.telephone,
+      liabilityAmount: result.liability_amount,
+    } : previous);
+  }
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [exportJob, setExportJob] = useState<InspectionSummaryExportResponse | null>(null);
@@ -2399,6 +2484,16 @@ export default function InspectionSummary({ onBack, rows }: Props) {
                         <div className={styles.siteDetail}>ผู้ควบคุม : {item.supervisor || "-"}</div>
                         <div className={styles.siteDetail}>โทร : {item.telephone || "-"}</div>
                         <div className={styles.siteDetail}>วันเริ่ม : {item.startDate || "-"}</div>
+                        {canEditSite(item) && (
+                          <button
+                            type="button"
+                            className={styles.editSiteButton}
+                            onClick={() => openSiteDetails(item)}
+                            aria-label={`แก้ไขข้อมูล ${item.siteName}`}
+                          >
+                            <FontAwesomeIcon icon={faPenToSquare} /> แก้ไขข้อมูล
+                          </button>
+                        )}
                       </td>
                       <td
                         rowSpan={4}
@@ -2704,6 +2799,14 @@ export default function InspectionSummary({ onBack, rows }: Props) {
           </div>
         </section>
       </div>
+      <CheckpointMapModal
+        mode="details"
+        open={editingSite !== null}
+        location={editingSite}
+        canEditDetails={Boolean(getExportEmployeeCode())}
+        onUpdateDetails={handleUpdateSiteDetails}
+        onClose={() => setEditingSite(null)}
+      />
     </main>
   );
 }
